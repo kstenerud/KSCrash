@@ -103,7 +103,7 @@ final class TargetApp {
     /// Passed to every launch, as `XCUIApplication.launchEnvironment` was.
     var launchEnvironment: [String: String] = [:]
 
-    private let appURL: URL
+    let appURL: URL
     private var process: Process?
     private var simulatorPID: pid_t?
     private var launchFailed = false
@@ -141,6 +141,15 @@ final class TargetApp {
             // A simulator app is a process on this Mac, just not our child: probe it.
             return kill(pid, 0) == 0 || errno == EPERM ? .runningForeground : .notRunning
         }
+    }
+
+    /// The signal that ended the last launch, or nil while it runs or when it exited normally.
+    /// macOS only: a simulator app is not this process's child, so how it ended is not visible.
+    var terminatingSignal: Int32? {
+        guard TargetPlatform.current == .macOS, let process, !process.isRunning,
+            process.terminationReason == .uncaughtSignal
+        else { return nil }
+        return process.terminationStatus
     }
 
     func launch() {
