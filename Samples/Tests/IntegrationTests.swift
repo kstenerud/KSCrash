@@ -378,6 +378,23 @@ final class CppTests: IntegrationTestBase {
             "Expected the saved exception backtrace to exclude the earlier caught exception’s throw site: \(symbols)")
     }
 
+    func testTerminateInsideCatchReportsTheThrowSite() throws {
+        // By the time terminate runs the throw site has been unwound off the stack, so the backtrace the
+        // __cxa_throw hook captured at the throw is the only thing that can name it; the terminate-time
+        // fallback cursor sees the catch block instead. This is what shows the hook installed.
+        try XCTSkipIf(
+            ProcessInfo.processInfo.environment["KSCRASH_IT_ENHANCED_SECURITY"] != nil,
+            "Enhanced Security's dyld-ro keeps __DATA_CONST read-only, so the __cxa_throw hook cannot install there")
+        try launchAndCrash(.cpp_terminateInsideCatch)
+
+        let rawReport = try readCrashReport { $0.crash.error.type == .cppException }
+        try rawReport.validate()
+        XCTAssertEqual(rawReport.crash.error.type, .cppException)
+
+        let topSymbol = rawReport.crash.lastExceptionBacktrace?.contents.compactMap(\.symbolName).first
+        XCTAssertTrue(isCppCrashSymbol(topSymbol), "top frame is \(topSymbol ?? "nil")")
+    }
+
     func testTerminateWithoutActiveExceptionAfterCaughtCppUsesTerminateContext() throws {
         // A bare std::terminate() has no active exception. Report the terminate context, not the earlier throw.
         try launchAndCrash(.cpp_terminateAfterCaughtCpp)
