@@ -435,6 +435,13 @@ static void collectJSON(const char *key, uint16_t keyLen, const char *json, uint
     XCTAssertEqualObjects(values[@"key_499"], @"value_499");
     XCTAssertEqual(values.count, 500u);
     kskvs_destroy(store);
+
+    // The grown region is never zeroed through the mapping outside TSan builds, so the
+    // file a later reader loads must still hold every value.
+    KSKeyValueStore *reader = kskvs_create(self.path.UTF8String, KSKVSModeRead, NULL, NULL);
+    XCTAssertTrue(reader != NULL);
+    XCTAssertEqualObjects([self stringValuesIn:reader], values);
+    kskvs_destroy(reader);
 }
 
 - (void)test_write_stopsAtTheCapacityCeiling
