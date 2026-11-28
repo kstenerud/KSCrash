@@ -1416,7 +1416,8 @@ static bool isReportNameWithSuffix(const char *name, size_t length, const char *
 
 // Removes every file in the reports directory named a report name plus suffix. The caller
 // guarantees no write that uses that suffix is in flight, so every such file is abandoned.
-static void removeAbandonedFiles(const KSCrashReportStoreCConfiguration *const config, const char *suffix)
+static void removeAbandonedFiles(const KSCrashReportStoreCConfiguration *const config, const char *suffix,
+                                 size_t suffixLength)
 {
     if (config->reportsPath == NULL) {
         return;
@@ -1425,7 +1426,6 @@ static void removeAbandonedFiles(const KSCrashReportStoreCConfiguration *const c
     if (dir == NULL) {
         return;
     }
-    const size_t suffixLength = strnlen(suffix, KSCRS_MAX_PATH_LENGTH);
     @autoreleasepool {
         // Every name is read before any is removed: removing entries while a directory is being
         // read is unspecified and can skip some.
@@ -1464,7 +1464,7 @@ void kscrs_removeAbandonedTakeIns(const KSCrashReportStoreCConfiguration *const 
     if (configuration == NULL) {
         return;
     }
-    removeAbandonedFiles(configuration, KSCRS_REPORT_STAGING_SUFFIX);
+    removeAbandonedFiles(configuration, KSCRS_REPORT_STAGING_SUFFIX, sizeof(KSCRS_REPORT_STAGING_SUFFIX) - 1);
 }
 
 void kscrs_reclaimAbandonedFiles(const KSCrashReportStoreCConfiguration *const configuration)
@@ -1476,7 +1476,7 @@ void kscrs_reclaimAbandonedFiles(const KSCrashReportStoreCConfiguration *const c
     // Under g_mutex no report write is in flight: kscrs_addUserReport and kscrs_finalizeReport
     // hold it for their temporary file's whole life. Swept apart from the run data reclaim, which
     // skips when it has no run id or cannot list the reports: an abandoned write needs neither.
-    removeAbandonedFiles(configuration, KSCRS_REPORT_WRITE_SUFFIX);
+    removeAbandonedFiles(configuration, KSCRS_REPORT_WRITE_SUFFIX, sizeof(KSCRS_REPORT_WRITE_SUFFIX) - 1);
     reclaimOrphanedRunData(configuration);
     pthread_mutex_unlock(&g_mutex);
 }

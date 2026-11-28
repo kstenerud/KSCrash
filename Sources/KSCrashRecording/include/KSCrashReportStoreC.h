@@ -233,10 +233,9 @@ bool kscrs_getReportSidecarFilePath(const char *monitorId, const char *name, con
                                     size_t pathBufferLength,
                                     const KSCrashReportStoreCConfiguration *const configuration);
 
-/** Remove what nothing will read again: on-disk run data (run sidecar
- * directories and session sidecars) for runs no longer referenced by any
- * report or run summary, and the partial files of report writes that a crash
- * interrupted.
+/** Remove what the store holds that nothing will read again: data kept for
+ * runs that no report or run summary refers to any more, and what a crash
+ * left of a report it was storing.
  *
  * Called automatically within the send flows. If you handle delivery yourself,
  * call this periodically or after sending. May block, so prefer a background
