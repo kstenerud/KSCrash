@@ -250,6 +250,17 @@ static int countRecorded(KSHangChangeType change)
     return found;
 }
 
+/** Whether `change` was recorded within `timeout`, with the main thread idle while it waits.
+ * Blocked, it would be a new hang to the watchdog's first tick after the current one ends. */
+static BOOL waitIdleForRecordedChange(KSHangChangeType change, NSTimeInterval timeout)
+{
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    while (countRecorded(change) == 0 && deadline.timeIntervalSinceNow > 0) {
+        letMainThreadGoIdle();
+    }
+    return countRecorded(change) > 0;
+}
+
 @interface KSCrashMonitor_Watchdog_Tests : XCTestCase
 @end
 
@@ -457,7 +468,7 @@ static KSHangSidecar sidecarOnDisk(void)
     KSHangSidecar whileTheReportIsWritten = sidecarOnDisk();
     [g_mayFinishTheReport signal];
 
-    XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeEnded, 5));
+    XCTAssertTrue(waitIdleForRecordedChange(KSHangChangeTypeEnded, 5));
     XCTAssertTrue(stopWatchdog());
     kshang_setHangEventCallback(previous);
     g_reportWriteStarted = nil;
@@ -704,7 +715,7 @@ static FatalEventOutcome normalExitDuringAHang(BOOL reportsHangs)
 
     XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeUpdated, 5));
     letMainThreadGoIdle();
-    XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeEnded, 5));
+    XCTAssertTrue(waitIdleForRecordedChange(KSHangChangeTypeEnded, 5));
     XCTAssertTrue(stopWatchdog());
     kshang_setHangEventCallback(previous);
     [[NSFileManager defaultManager] removeItemAtPath:g_fatalTestReportPath error:nil];
@@ -813,7 +824,7 @@ static bool stubUnwritableRunSidecarPath(__unused const char *monitorId, char *p
     XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeStarted, 5));
     XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:g_runSidecarPath]);
     letMainThreadGoIdle();
-    XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeEnded, 5));
+    XCTAssertTrue(waitIdleForRecordedChange(KSHangChangeTypeEnded, 5));
     XCTAssertTrue(stopWatchdog());
     kshang_setHangEventCallback(previous);
 
@@ -869,7 +880,7 @@ static void stubHandleFollowingThePlan(KSCrash_MonitorContext *context, KSCrash_
     XCTAssertTrue([g_notifyEntered waitForTimeInterval:5]);
     letMainThreadGoIdle();
     [g_mainIdleBeforeCapture signal];
-    XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeEnded, 5));
+    XCTAssertTrue(waitIdleForRecordedChange(KSHangChangeTypeEnded, 5));
     XCTAssertTrue(stopWatchdog());
     kshang_setHangEventCallback(previous);
     g_notifyEntered = nil;
