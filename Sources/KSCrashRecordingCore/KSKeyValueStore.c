@@ -38,17 +38,7 @@
 
 #include "KSFileUtils.h"
 #include "KSLogger.h"
-
-#if defined(__SANITIZE_THREAD__)
-#define KSKVS_HAS_THREAD_SANITIZER 1
-#elif defined(__has_feature)
-#if __has_feature(thread_sanitizer)
-#define KSKVS_HAS_THREAD_SANITIZER 1
-#endif
-#endif
-#ifndef KSKVS_HAS_THREAD_SANITIZER
-#define KSKVS_HAS_THREAD_SANITIZER 0
-#endif
+#include "KSSystemCapabilities.h"
 
 // ============================================================================
 #pragma mark - Internal Format -
@@ -329,11 +319,11 @@ static bool growStorage(KSKeyValueStore *store, uint32_t minCapacity)
         return false;
     }
 
-#if KSKVS_HAS_THREAD_SANITIZER
+#if KSCRASH_HAS_SANITIZER
     // Zero the extended region so TSan shadow state from a prior virtual
     // address doesn't cause false positives.  The existing file content
     // (0..oldCapacity) is already valid from the MAP_SHARED mapping.
-    // TSan builds only: ftruncate already reads back as zeros, and the memset
+    // Sanitizer builds only: ftruncate already reads back as zeros, and the memset
     // dirties every page of the new region at once, on the host app's thread
     // under the file-image lock, each one charged to the app's logical writes.
     if (newCapacity > store->capacity) {
