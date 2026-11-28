@@ -23,6 +23,12 @@ here.
   later sends have no sources: one stray file that nothing lists. That needs a
   copy across volumes, which only happens when a rename fails with `EXDEV`, and
   is not worth a second record of take-in activity or a claim held by cleanup.
+- **A recrash's `.old` file is not swept.** `kscrashreport_writeRecrashReport`
+  renames the interrupted report to `<report>.old` and removes it once the
+  recrash report is written, so one is left only when the process dies a third
+  time inside that write. That is rarer than the stray `.incoming` above, costs
+  the same single file that nothing lists, and is written by the crash handler,
+  so no lock the sweeps hold covers it.
 - **Neither sweep runs at `kscrs_initialize`.** It is on the app's startup
   path; a leftover is not a report name, so nothing reads it while it waits.
 - **A take-in's copy stays outside `g_mutex`.** The app's own threads take
