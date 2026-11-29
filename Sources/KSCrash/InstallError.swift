@@ -36,6 +36,7 @@ public enum InstallError: Error, Equatable, Sendable {
     case couldNotInitializeMemory
     case couldNotInitializeCrashState
     case couldNotSetLogFilename
+    case couldNotRegisterPlugin
     /// The app group container could not be resolved; the string is the group identifier.
     case containerUnavailable(String)
     /// The configuration cannot be installed as given; the string says why.
@@ -54,6 +55,7 @@ public enum InstallError: Error, Equatable, Sendable {
         case .couldNotInitializeMemory: self = .couldNotInitializeMemory
         case .couldNotInitializeCrashState: self = .couldNotInitializeCrashState
         case .couldNotSetLogFilename: self = .couldNotSetLogFilename
+        case .couldNotRegisterPlugin: self = .couldNotRegisterPlugin
         default: self = .unknown(code.rawValue)
         }
     }

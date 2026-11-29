@@ -55,7 +55,8 @@ typedef
   KSCrashInstallErrorCouldNotInitializeStore,
   KSCrashInstallErrorCouldNotInitializeMemory,
   KSCrashInstallErrorCouldNotInitializeCrashState,
-  KSCrashInstallErrorCouldNotSetLogFilename }
+  KSCrashInstallErrorCouldNotSetLogFilename,
+  KSCrashInstallErrorCouldNotRegisterPlugin }
 #ifndef __OBJC__
 KSCrashInstallErrorCode
 #endif

@@ -771,7 +771,7 @@ KSCrashInstallErrorCode kscrash_install(const char *const installPath, KSCrashCC
 
     setMonitors(configuration->monitors);
     if (!setPluginMonitors(configuration->plugins.apis, configuration->plugins.length)) {
-        return KSCrashInstallErrorInvalidParameter;
+        return KSCrashInstallErrorCouldNotRegisterPlugin;
     }
 
     // Monitor startup is four steps, order matters:
@@ -873,7 +873,9 @@ KSCrashInstallErrorCode
 
     kscm_setEventCallbackWithResult(onExceptionEvent);
 
-    setPluginMonitors(pluginAPIs, pluginCount);
+    if (!setPluginMonitors(pluginAPIs, pluginCount)) {
+        return KSCrashInstallErrorCouldNotRegisterPlugin;
+    }
     // Plugins are excluded from the "any crash monitor active" verdict by design, and a
     // reporter-only process has no crash monitors, so the verdict is meaningless here.
     (void)kscm_enableMonitors();
