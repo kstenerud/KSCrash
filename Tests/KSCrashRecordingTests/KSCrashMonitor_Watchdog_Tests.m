@@ -427,13 +427,18 @@ static void stubHandleUntilTheHangEnds(__unused KSCrash_MonitorContext *context,
 
 static KSSempahore *g_reportWriteStarted;
 static KSSempahore *g_mayFinishTheReport;
+static atomic_bool g_reportWasHeld;
 
 /** Holds the report write open until the test lets it go, the way a slow write or a slow
- * Started listener keeps the watchdog thread busy after the hang has ended. */
+ * Started listener keeps the watchdog thread busy after the hang has ended. Only the first
+ * report is held: a runner that stalls the main thread past the threshold starts another
+ * hang, and holding its report too keeps the watchdog from stopping until the hold times out. */
 static void stubHandleHeldOpen(KSCrash_MonitorContext *context, KSCrash_ReportResult *result, bool finalize)
 {
     [g_reportWriteStarted signal];
-    [g_mayFinishTheReport waitForTimeInterval:5];
+    if (!atomic_exchange(&g_reportWasHeld, true)) {
+        [g_mayFinishTheReport waitForTimeInterval:5];
+    }
     stubHandle(context, result, finalize);
 }
 
@@ -457,6 +462,7 @@ static KSHangSidecar sidecarOnDisk(void)
     KSCrash_ExceptionHandlerCallbacks callbacks = callbacksWithHandle(stubHandleHeldOpen);
     g_reportWriteStarted = [KSSempahore withValue:0];
     g_mayFinishTheReport = [KSSempahore withValue:0];
+    atomic_store(&g_reportWasHeld, false);
     startRecordingHangChanges();
     KSHangEventCallback previous = kshang_setHangEventCallback(recordHangChange);
     api->init(&callbacks, NULL);
