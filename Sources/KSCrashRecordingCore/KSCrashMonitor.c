@@ -485,14 +485,36 @@ static KSCrash_ExceptionHandlerCallbacks g_exceptionCallbacks = { .notify = noti
                                                                   .handleWithResult = handleException,
                                                                   .handle = handleException_Deprecated };
 
-bool kscm_addMonitor(const KSCrashMonitorAPI *api)
+bool kscm_addPluginMonitor(const KSCrashMonitorAPI *api)
 {
     init();
-    if (kscmr_addMonitor(&g_state.monitors, api)) {
+    if (kscmr_addPluginMonitor(&g_state.monitors, api)) {
         api->init(&g_exceptionCallbacks, api->context);
         return true;
     }
     return false;
+}
+
+bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api)
+{
+    init();
+    if (kscmr_addBuiltInMonitor(&g_state.monitors, api)) {
+        api->init(&g_exceptionCallbacks, api->context);
+        return true;
+    }
+    return false;
+}
+
+void kscm_setMonitorEnabled(const KSCrashMonitorAPI *api, bool isEnabled)
+{
+    init();
+    kscmr_setMonitorEnabled(&g_state.monitors, api, isEnabled);
+}
+
+bool kscm_isMonitorEnabledById(const char *monitorId)
+{
+    init();
+    return kscmr_isMonitorEnabledById(&g_state.monitors, monitorId);
 }
 
 void kscm_removeMonitor(const KSCrashMonitorAPI *api)
@@ -507,7 +529,7 @@ const KSCrashMonitorAPI *kscm_getMonitor(const char *monitorId)
     return kscmr_getMonitor(&g_state.monitors, monitorId);
 }
 
-size_t kscm_copyStitchableMonitors(KSCrashMonitorAPI *buffer, size_t capacity)
+size_t kscm_copyStitchableMonitors(KSCrashStitchableMonitor *buffer, size_t capacity)
 {
     init();
     return kscmr_copyStitchableMonitors(&g_state.monitors, buffer, capacity);
@@ -575,8 +597,9 @@ kscm_testcode_saveState(void)
     saved->exceptionCallbacks = g_exceptionCallbacks;
     saved->initialized = g_initialized;
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
-        const KSCrashMonitorAPI *api = g_state.monitors.apis[i];
-        saved->enabled[i] = api != NULL && api->isEnabled(api->context);
+        const KSCrashMonitorEntry *entry = &g_state.monitors.entries[i];
+        saved->enabled[i] =
+            entry->state == KSCrashMonitorEntryLive && kscmr_isMonitorEnabled(&g_state.monitors, &entry->api);
     }
     // The suite runs against a quiet core: whatever is live stays off until restore.
     kscmr_disableAllMonitors(&g_state.monitors);
@@ -593,14 +616,25 @@ void kscm_testcode_restoreState(struct KSCrashMonitorSavedState *saved)
     memcpy(&g_state, &saved->state, sizeof(g_state));
     g_exceptionCallbacks = saved->exceptionCallbacks;
     g_initialized = saved->initialized;
+    // The copy was taken before the save disabled everything, so it holds each plugin as enabled
+    // while the plugin itself was told otherwise. Start them from off, so the loop below turns
+    // them back on and tells them.
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
-        const KSCrashMonitorAPI *api = g_state.monitors.apis[i];
-        if (saved->enabled[i] && api != NULL && !api->isEnabled(api->context)) {
+        KSCrashMonitorEntry *entry = &g_state.monitors.entries[i];
+        if (entry->kind == KSCrashMonitorKindPlugin) {
+            atomic_store(&entry->isEnabled, false);
+        }
+    }
+    for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
+        const KSCrashMonitorEntry *entry = &g_state.monitors.entries[i];
+        const KSCrashMonitorAPI *api = &entry->api;
+        if (saved->enabled[i] && entry->state == KSCrashMonitorEntryLive &&
+            !kscmr_isMonitorEnabled(&g_state.monitors, api)) {
             // Re-init first: the suite may have re-inited the monitor with its own callbacks.
             if (api->init != NULL) {
                 api->init(&g_exceptionCallbacks, api->context);
             }
-            api->setEnabled(true, api->context);
+            kscmr_setMonitorEnabled(&g_state.monitors, api, true);
         }
     }
     free(saved);

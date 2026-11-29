@@ -124,7 +124,8 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     api.isEnabled = pluginIsEnabled;
     XCTAssertTrue(kscrash_testcode_setPluginMonitors(&api, 1));
     XCTAssertNotEqual(kscm_getMonitor("TestPlugin"), NULL);
-    g_pluginEnabled = true;
+    kscm_setMonitorEnabled(kscm_getMonitor("TestPlugin"), true);
+    XCTAssertTrue(g_pluginEnabled);
 
     kscrash_testcode_clearPluginMonitors();
 
@@ -148,15 +149,19 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     earlier.monitorFlags = pluginMonitorFlags;
     earlier.setEnabled = pluginSetEnabled;
     earlier.isEnabled = pluginIsEnabled;
-    XCTAssertTrue(kscm_addMonitor(&earlier));
+    XCTAssertTrue(kscm_addPluginMonitor(&earlier));
 
+    // A different monitor under the same id: its own context is what makes it different.
+    static char pluginContext;
     KSCrashMonitorAPI plugin = earlier;
+    plugin.context = &pluginContext;
     kscmr_testcode_setDuplicateIdAsserts(false);
     bool installed = kscrash_testcode_setPluginMonitors(&plugin, 1);
     kscmr_testcode_setDuplicateIdAsserts(true);
     XCTAssertFalse(installed);
     // The earlier registration is untouched and nothing of the plugin's stayed behind.
-    XCTAssertEqual(kscm_getMonitor("TestPlugin"), &earlier);
+    const KSCrashMonitorAPI *registered = kscm_getMonitor("TestPlugin");
+    XCTAssertTrue(registered != NULL && registered->context == earlier.context);
 
     kscm_removeMonitor(&earlier);
     kscrash_testcode_restorePluginMonitors(savedPlugins);

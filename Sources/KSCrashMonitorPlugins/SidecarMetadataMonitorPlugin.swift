@@ -49,8 +49,9 @@ public final class SidecarMetadataMonitorPlugin: MonitorPlugin, @unchecked Senda
     private let stitch: @Sendable (any MetadataStore, NSMutableDictionary) -> Void
     private let state = UnfairLock(State())
 
-    /// Read by the `isEnabled` slot on the crash path, possibly with every
-    /// other thread suspended: a lock-free flag, never the state lock.
+    /// The last state the system set, read by the poller and the `isEnabled`
+    /// slot. The system holds the plugin's enabled state itself and never asks
+    /// this one on the crash path.
     private let enabled = AtomicFlag()
 
     /// `record` writes the current values into the store; `poller` (when set)

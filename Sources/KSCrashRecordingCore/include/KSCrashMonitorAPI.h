@@ -48,8 +48,8 @@ extern "C" {
 
 /** Every callback the core invokes without a NULL check, as one list shared by
  * kscma_hasRequiredCallbacks and the registry's registration asserts.
- * notifyPostMonitorsEnabled is deliberately absent: it is the one callback
- * NULL-checked at its call site.
+ * notifyPostMonitorsEnabled and addContextualInfoToEvent are deliberately absent:
+ * they are NULL-checked at their call sites.
  */
 #define KSCRASH_MONITOR_REQUIRED_CALLBACKS(X) \
     X(init)                                   \
@@ -57,7 +57,6 @@ extern "C" {
     X(monitorFlags)                           \
     X(setEnabled)                             \
     X(isEnabled)                              \
-    X(addContextualInfoToEvent)               \
     X(notifyPostSystemEnable)
 
 /** Scope of a sidecar file being stitched into a report. */
@@ -132,7 +131,9 @@ typedef struct KSCrashMonitorAPI {
     /** Returns whether this monitor is currently enabled. */
     bool (*isEnabled)(void *context);
 
-    /** Called to allow the monitor to add contextual information to an event context. */
+    /** Called to allow the monitor to add contextual information to an event context. Runs for
+     *  every event while the monitor is enabled, inside the crash handler when the event has
+     *  one, so it must be async-signal-safe. May be NULL. */
     void (*addContextualInfoToEvent)(KSCrash_MonitorContext *eventContext, void *context);
 
     /** Called after all monitors have been enabled but before RunContext
@@ -213,6 +214,13 @@ typedef struct KSCrashMonitorAPI {
     CFDictionaryRef (*createStitchedReport)(CFDictionaryRef reportDict, const char *sidecarPath,
                                             KSCrashSidecarScope scope, void *context);
 } KSCrashMonitorAPI;
+
+/** A monitor taken out of the registry for a stitch walk: its table and the id it was
+ *  registered under, so the walk never has to ask the monitor for it. */
+typedef struct {
+    KSCrashMonitorAPI api;
+    char monitorId[KSCRASH_MONITOR_ID_MAX_LENGTH];
+} KSCrashStitchableMonitor;
 
 /** How a stitcher's read of its sidecar ended.
  *

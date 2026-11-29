@@ -132,6 +132,19 @@ A crash diagnostic becomes a normal (fatal) crash report. A `MemoryExceptionDiag
 
 A MetricKit report describes another run than the one writing it, so its `system` section comes from MetricKit's own description of that process (`environment`, `MXMetaData`), and a report that knows its run gets the rest by stitching that run's sidecars. The one thing taken from the run writing the report is `device_app_hash` (`kscrash_getDeviceID()`), because it identifies the app on the device and is the same in every run. That is the rule for anything else: a value may come from the current run only if it cannot differ between runs of the app. Anything that can (app version, OS, memory, time zone) comes from the diagnostic or from its run's sidecar. The ID is left off a diagnostic that names another bundle, since MetricKit can deliver an app extension's diagnostic to its app.
 
+### What the System Knows About a Monitor
+
+A monitor's kind comes from how it was registered, never from what it declares:
+`kscm_addBuiltInMonitor` registers a built-in, and only the built-in table (`setMonitors` in
+`KSCrashC.c`) uses it; everything else, `kscm_addPluginMonitor` included, is a plugin. The registry asks
+a monitor for its id and flags once, when it is added, and answers from that record from then on.
+It holds each plugin's enabled state itself (the enable pass and `kscm_setMonitorEnabled` set it);
+built-ins still answer `isEnabled`, because Signal, MachException, CPPException and NSException
+report a handler that failed to install.
+
+Inside a crash handler no plugin code runs except its `addContextualInfoToEvent`, which must
+therefore be async-signal-safe C (for a Swift monitor, `unsafeCallbacks.willHandleEvent`).
+
 ### KSCrashMonitorFlagAsyncSafe
 
-Each monitor declares flags via its `monitorFlags()` callback. If a monitor's `setEnabled()` implementation is async-signal-safe (no ObjC, no locks, no heap allocation), it should declare `KSCrashMonitorFlagAsyncSafe`. Currently only Signal and MachException do this. The crash handling path uses `kscmr_disableAsyncSafeMonitors()` to disable only these monitors (to restore original handlers for other crash reporters). Monitors that do not declare this flag (e.g., Lifecycle, Deadlock, Watchdog, Termination) are skipped during crash-time disable because their `setEnabled()` uses ObjC messaging or other non-signal-safe operations, and they don't need cleanup since the process is terminating. If you write a new monitor whose `setEnabled()` uses ObjC or locks, do **not** set `KSCrashMonitorFlagAsyncSafe`.
+Each monitor declares flags via its `monitorFlags()` callback. If a monitor's `setEnabled()` implementation is async-signal-safe (no ObjC, no locks, no heap allocation), it should declare `KSCrashMonitorFlagAsyncSafe`. Currently only Signal and MachException do this. The crash handling path uses `kscmr_disableAsyncSafeMonitors()` to disable only these monitors (to restore original handlers for other crash reporters); it only ever considers built-ins. Monitors that do not declare this flag (e.g., Lifecycle, Deadlock, Watchdog, Termination) are skipped during crash-time disable because their `setEnabled()` uses ObjC messaging or other non-signal-safe operations, and they don't need cleanup since the process is terminating. If you write a new monitor whose `setEnabled()` uses ObjC or locks, do **not** set `KSCrashMonitorFlagAsyncSafe`.

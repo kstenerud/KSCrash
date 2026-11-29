@@ -300,7 +300,7 @@ typedef struct {
     /** Plugin monitors to register at install time.
      *
      * An array of `KSCrashMonitorAPI` structs that will be copied into static
-     * storage and registered via `kscm_addMonitor()` during installation.
+     * storage and registered via `kscm_addPluginMonitor()` during installation.
      * More than `KSC_MAX_PLUGINS` entries fail the install.
      *
      * If `release` is non-NULL, it will be called with `apis` during

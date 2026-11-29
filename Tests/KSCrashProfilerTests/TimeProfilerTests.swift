@@ -799,7 +799,7 @@ final class TimeProfilerTests: XCTestCase {
 
     func testProfileMonitorIsEnabledAfterSelfRegistration() {
         // The profiler registers itself lazily, long after install ran the bulk enable pass,
-        // and kscm_addMonitor registers without enabling. Before it enabled itself the flag
+        // and kscm_addPluginMonitor registers without enabling. Before it enabled itself the flag
         // stayed false for the process lifetime, so every hook the registry gates on
         // isEnabled (notifyPost*, addContextualInfoToEvent) silently skipped the profiler.
         XCTAssertTrue(ProfileMonitor.shared.isEnabled)

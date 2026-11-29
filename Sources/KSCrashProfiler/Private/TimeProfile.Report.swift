@@ -229,11 +229,11 @@ extension ProfileMonitor {
     /// The profiler's bridge, registered by the profiler's install hook exactly where the old
     /// api table was: unlike the developer-facing monitors (MetricKit, Corpse), the profiler
     /// has always self-registered on first use rather than requiring `config.plugins` wiring,
-    /// so this lazy static keeps that contract by calling `kscm_addMonitor` itself.
+    /// so this lazy static keeps that contract by calling `kscm_addPluginMonitor` itself.
     static let shared: Monitor<ProfileMonitor> = {
         let bridge = ProfileMonitor.plugin()
-        kscm_addMonitor(bridge.api)
-        // kscm_addMonitor registers but does not enable, and the bulk enable pass ran during
+        kscm_addPluginMonitor(bridge.api)
+        // kscm_addPluginMonitor registers but does not enable, and the bulk enable pass ran during
         // install, long before this lazy static is first touched. Without this the monitor
         // would stay disabled for the process lifetime, where the pre-bridge implementation
         // defaulted to enabled.
