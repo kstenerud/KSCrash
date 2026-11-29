@@ -72,6 +72,8 @@ extern "C" {
  *
  * @return KSCrashInstallErrorCode indicating the result of the installation.
  *         0 if installation was successful, other values indicate specific errors.
+ *         A failed install is final: it leaves no monitor installed, and every later
+ *         install call returns the same error.
  *
  * Example usage:
  * ```
@@ -246,7 +248,7 @@ void kscrash_clearRunID(void);
  * @param pluginAPIs Plugin monitors to register (e.g. the crash-report-extension monitor).
  *        May be NULL.
  * @param pluginCount The number of entries in @c pluginAPIs.
- * @return KSCrashInstallErrorNone on success.
+ * @return KSCrashInstallErrorNone on success. A failed install is final, as for kscrash_install.
  */
 KSCrashInstallErrorCode kscrash_installForCorpseReporting(const char *const installPath, KSCrashMonitorAPI *pluginAPIs,
                                                           int pluginCount);

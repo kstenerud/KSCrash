@@ -56,9 +56,8 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
         lock.withLock { $0.callbacks }
     }
 
-    /// Whether the system has this monitor enabled. Asked by id because install registers a copy
-    /// of this table, never the table itself.
-    var isEnabled: Bool { kscm_isMonitorEnabledById(monitorIdC) }
+    /// Whether the system has the monitor registered under this bridge's id enabled.
+    var isEnabled: Bool { kscm_isMonitorEnabled(monitorIdC) }
 
     /// True once the pipeline has connected (install ran); handle() refuses before then.
     var isInstalled: Bool { lock.withLock { $0.callbacks != nil } }
@@ -105,9 +104,7 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
                         MonitorCore.from(context)?.flags ?? []
                     },
                     setEnabled: { isEnabled, context in
-                        // The system calls this only when the state changes. Concurrent changes
-                        // can arrive in the opposite order, which a monitor settles by reading
-                        // `host.isEnabled`.
+                        // The system calls this only when the state changes.
                         MonitorCore.from(context)?.enabledChangeHandler(isEnabled)
                     },
                     isEnabled: { context in
@@ -166,9 +163,6 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
 
     /// The hosted monitor.
     public var monitor: M { _monitor }
-
-    /// Whether the system has the monitor enabled. False until it is registered.
-    public override var isEnabled: Bool { super.isEnabled }
 
     /// True once the pipeline has connected (install ran); `host.handle` refuses before then.
     public override var isInstalled: Bool { super.isInstalled }

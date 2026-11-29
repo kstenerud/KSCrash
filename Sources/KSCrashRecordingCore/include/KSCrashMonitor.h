@@ -112,26 +112,24 @@ bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api);
  * monitor flagged `KSCrashMonitorFlagDebuggerUnsafe` stays disabled. It skips the bulk pass's
  * any-monitor-active accounting, and does nothing for a monitor that is not registered.
  *
- * @param api The monitor's API, as registered.
+ * @param monitorId The monitor's id.
  * @param isEnabled The state to set.
  */
-void kscm_setMonitorEnabled(const KSCrashMonitorAPI *api, bool isEnabled);
+void kscm_setMonitorEnabled(const char *monitorId, bool isEnabled);
 
 /** Whether the monitor registered under `monitorId` is enabled.
  *
  * @param monitorId The monitor's id.
  * @return false when no monitor is registered under that id.
  */
-bool kscm_isMonitorEnabledById(const char *monitorId);
+bool kscm_isMonitorEnabled(const char *monitorId);
 
 /**
- * Removes a crash monitor from the system.
+ * Disables and removes the monitor registered under `monitorId`. Does nothing when there is none.
  *
- * @param api Pointer to the monitor's API.
- *
- * If the monitor is found, it is removed from the system.
+ * @param monitorId The monitor's id.
  */
-void kscm_removeMonitor(const KSCrashMonitorAPI *api);
+void kscm_removeMonitor(const char *monitorId);
 
 /** Copy every registered monitor that implements createStitchedReport into `buffer`, by value,
  * up to `capacity`. Drives the final stitch pass (KSCrashSidecarScopeFinal).
