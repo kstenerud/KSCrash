@@ -27,6 +27,7 @@
 import Foundation
 import KSCrashMonitorPlugins
 import KSCrashRecording
+import KSCrashRecordingCore
 import KSCrashTestTools
 import KSCrashUIMonitor
 import ObjectiveC
@@ -45,10 +46,14 @@ final class UIMonitorTests: XCTestCase {
         sidecarPath = (NSTemporaryDirectory() as NSString).appendingPathComponent(UUID().uuidString)
         resourcetest_arm(sidecarPath)
         plugin = UIMonitor.plugin()
+        // The system holds a plugin's enabled state, so the monitor is driven the way install
+        // drives it: registered, and enabled through the registry.
+        XCTAssertTrue(kscm_addPluginMonitor(plugin.api))
     }
 
     override func tearDown() {
         setEnabled(false)
+        kscm_removeMonitor(plugin.api)
         plugin = nil
         resourcetest_disarm()
         try? FileManager.default.removeItem(atPath: sidecarPath)
@@ -56,7 +61,7 @@ final class UIMonitorTests: XCTestCase {
     }
 
     private func setEnabled(_ isEnabled: Bool) {
-        plugin.api.pointee.setEnabled(isEnabled, plugin.api.pointee.context)
+        kscm_setMonitorEnabled(plugin.api, isEnabled)
     }
 
     private var isEnabled: Bool { plugin.api.pointee.isEnabled(plugin.api.pointee.context) }
@@ -133,7 +138,7 @@ final class UIMonitorTests: XCTestCase {
             var done = false
             let api = plugin.api
             let thread = Thread {
-                api.pointee.setEnabled(true, api.pointee.context)
+                kscm_setMonitorEnabled(api, true)
                 condition.lock()
                 done = true
                 condition.signal()

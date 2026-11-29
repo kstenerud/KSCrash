@@ -30,6 +30,8 @@
 
 #import "KSCrashMonitorRegistry.h"
 
+extern void kscmr_testcode_setDuplicateIdAsserts(bool asserts);
+
 @interface KSCrashMonitorRegistry_Tests : XCTestCase
 @end
 
@@ -50,13 +52,35 @@ static void dummyInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused voi
     dummyExceptionHandlerCallbacks = *callbacks;
 }
 
-static const char *dummyMonitorId(__unused void *context) { return "Dummy Monitor"; }
+static int g_dummyMonitorIdCalls = 0;
+static const char *dummyMonitorId(__unused void *context)
+{
+    g_dummyMonitorIdCalls++;
+    return "Dummy Monitor";
+}
 static const char *newMonitorId(__unused void *context) { return "New Monitor"; }
 
-static KSCrashMonitorFlag dummyMonitorFlags(__unused void *context) { return KSCrashMonitorFlagAsyncSafe; }
+// How often the registry asked the first monitor anything, to show what a crash handler skips.
+static int g_dummyIsEnabledCalls = 0;
+static int g_dummyMonitorFlagsCalls = 0;
 
-static void dummySetEnabled(bool isEnabled, __unused void *context) { g_dummyEnabledState = isEnabled; }
-static bool dummyIsEnabled(__unused void *context) { return g_dummyEnabledState; }
+static KSCrashMonitorFlag dummyMonitorFlags(__unused void *context)
+{
+    g_dummyMonitorFlagsCalls++;
+    return KSCrashMonitorFlagAsyncSafe;
+}
+
+static int g_dummySetEnabledCalls = 0;
+static void dummySetEnabled(bool isEnabled, __unused void *context)
+{
+    g_dummySetEnabledCalls++;
+    g_dummyEnabledState = isEnabled;
+}
+static bool dummyIsEnabled(__unused void *context)
+{
+    g_dummyIsEnabledCalls++;
+    return g_dummyEnabledState;
+}
 static void dummyAddContextualInfoToEvent(struct KSCrash_MonitorContext *eventContext, __unused void *context)
 {
     if (eventContext != NULL) {
@@ -80,7 +104,12 @@ static bool g_secondDummyEnabledState = false;
 // static const char *const g_secondEventID = "SecondEventID";
 
 static void secondDummySetEnabled(bool isEnabled, __unused void *context) { g_secondDummyEnabledState = isEnabled; }
-static bool secondDummyIsEnabled(__unused void *context) { return g_secondDummyEnabledState; }
+static int g_secondDummyIsEnabledCalls = 0;
+static bool secondDummyIsEnabled(__unused void *context)
+{
+    g_secondDummyIsEnabledCalls++;
+    return g_secondDummyEnabledState;
+}
 
 // Uses only AsyncSafe (no DebuggerUnsafe) so the test works under a debugger too.
 static KSCrashMonitorFlag combinedMonitorFlags(__unused void *context)
@@ -110,6 +139,10 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     g_dummyMonitor.notifyPostMonitorsEnabled = dummyNotifyPostMonitorsEnabled;
     g_dummyMonitor.notifyPostSystemEnable = dummyNotifyPostSystemEnable;
     g_dummyEnabledState = false;
+    g_dummyIsEnabledCalls = 0;
+    g_dummyMonitorFlagsCalls = 0;
+    g_dummyMonitorIdCalls = 0;
+    g_dummySetEnabledCalls = 0;
     g_dummyPostMonitorsEnabled = false;
     g_dummyPostSystemEnabled = false;
     // Second monitor
@@ -120,6 +153,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     g_secondDummyMonitor.setEnabled = secondDummySetEnabled;
     g_secondDummyMonitor.isEnabled = secondDummyIsEnabled;
     g_secondDummyEnabledState = false;
+    g_secondDummyIsEnabledCalls = 0;
 }
 
 #pragma mark - Monitor Activation Tests
@@ -128,7 +162,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after activation.");
 }
@@ -137,7 +171,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
     kscmr_enableMonitors(&list);
     XCTAssertFalse(g_dummyPostSystemEnabled, @"Post-system-enable should not have fired yet.");
     kscmr_notifyPostSystemEnable(&list);
@@ -148,7 +182,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
     // Don't enable — monitor stays disabled
     XCTAssertFalse(g_dummyEnabledState);
     kscmr_notifyPostSystemEnable(&list);
@@ -159,7 +193,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
     kscmr_enableMonitors(&list);
     XCTAssertFalse(g_dummyPostMonitorsEnabled, @"Post-monitors-enabled should not have fired yet.");
     kscmr_notifyPostMonitorsEnabled(&list);
@@ -170,7 +204,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
     // Don't enable — monitor stays disabled
     XCTAssertFalse(g_dummyEnabledState);
     kscmr_notifyPostMonitorsEnabled(&list);
@@ -182,7 +216,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     g_dummyMonitor.notifyPostMonitorsEnabled = NULL;
-    kscmr_addMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
     kscmr_enableMonitors(&list);
     // Should not crash
     kscmr_notifyPostMonitorsEnabled(&list);
@@ -192,7 +226,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled before disabling.");
     kscmr_disableAllMonitors(&list);  // Disable all monitors
@@ -203,7 +237,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
     XCTAssertTrue(kscmr_enableMonitors(&list),
                   @"enableMonitors should return true when at least one monitor is enabled.");
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled.");
@@ -230,7 +264,8 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
         return false;
     });
 
-    XCTAssertTrue(kscmr_addMonitor(&list, &alwaysDisabledMonitor), @"Monitor should be successfully added.");
+    // Only a built-in can fail to turn on; the system holds a plugin's state.
+    XCTAssertTrue(kscmr_addBuiltInMonitor(&list, &alwaysDisabledMonitor), @"Monitor should be successfully added.");
     XCTAssertFalse(kscmr_enableMonitors(&list), @"enableMonitors should return false when all monitors are disabled.");
 }
 
@@ -240,7 +275,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertFalse(kscmr_addMonitor(&list, NULL), @"Adding a NULL monitor should return false.");
+    XCTAssertFalse(kscmr_addPluginMonitor(&list, NULL), @"Adding a NULL monitor should return false.");
     kscmr_enableMonitors(&list);
     // No assertion needed, just verifying no crash occurred
 }
@@ -252,7 +287,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     // Add the dummy monitor first
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after adding.");
 
@@ -283,7 +318,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     // Add and then remove the dummy monitor
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after adding.");
 
@@ -303,7 +338,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     // Add, remove, and then re-add the dummy monitor
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after adding.");
 
@@ -311,7 +346,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     kscmr_enableMonitors(&list);
     XCTAssertFalse(g_dummyMonitor.isEnabled(NULL), @"The monitor should be disabled after removal.");
 
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully re-added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully re-added.");
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled again after re-adding.");
 }
@@ -322,8 +357,9 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"First monitor should be successfully added.");
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_secondDummyMonitor), @"Second monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"First monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_secondDummyMonitor),
+                  @"Second monitor should be successfully added.");
 
     kscmr_enableMonitors(&list);
 
@@ -335,8 +371,9 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added the first time.");
-    XCTAssertFalse(kscmr_addMonitor(&list, &g_dummyMonitor),
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor),
+                  @"Monitor should be successfully added the first time.");
+    XCTAssertFalse(kscmr_addPluginMonitor(&list, &g_dummyMonitor),
                    @"Monitor should not be added again if it's already present.");
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after multiple additions.");
@@ -346,8 +383,9 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"First monitor should be successfully added.");
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_secondDummyMonitor), @"Second monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"First monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_secondDummyMonitor),
+                  @"Second monitor should be successfully added.");
 
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The dummy monitor should be enabled.");
@@ -367,17 +405,18 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
 
     const KSCrashMonitorAPI *result = kscmr_getMonitor(&list, "Dummy Monitor");
-    XCTAssertTrue(result == &g_dummyMonitor, @"Should return the correct monitor.");
+    XCTAssertTrue(result != NULL && result->monitorId == g_dummyMonitor.monitorId,
+                  @"Should return the correct monitor.");
 }
 
 - (void)testGetMonitorByIdNotFound
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
 
     const KSCrashMonitorAPI *result = kscmr_getMonitor(&list, "Nonexistent Monitor");
     XCTAssertTrue(result == NULL, @"Should return NULL for nonexistent monitor.");
@@ -396,7 +435,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
 
     const KSCrashMonitorAPI *result = kscmr_getMonitor(&list, NULL);
     XCTAssertTrue(result == NULL, @"Should return NULL when searching for NULL id.");
@@ -406,24 +445,28 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"First monitor should be successfully added.");
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_secondDummyMonitor), @"Second monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"First monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_secondDummyMonitor),
+                  @"Second monitor should be successfully added.");
 
     const KSCrashMonitorAPI *result1 = kscmr_getMonitor(&list, "Dummy Monitor");
     const KSCrashMonitorAPI *result2 = kscmr_getMonitor(&list, "Second Dummy Monitor");
 
-    XCTAssertTrue(result1 == &g_dummyMonitor, @"Should return the first monitor.");
-    XCTAssertTrue(result2 == &g_secondDummyMonitor, @"Should return the second monitor.");
+    XCTAssertTrue(result1 != NULL && result1->monitorId == g_dummyMonitor.monitorId,
+                  @"Should return the first monitor.");
+    XCTAssertTrue(result2 != NULL && result2->monitorId == g_secondDummyMonitor.monitorId,
+                  @"Should return the second monitor.");
 }
 
 - (void)testGetMonitorByIdAfterRemoval
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    XCTAssertTrue(kscmr_addMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
 
     const KSCrashMonitorAPI *resultBefore = kscmr_getMonitor(&list, "Dummy Monitor");
-    XCTAssertTrue(resultBefore == &g_dummyMonitor, @"Should find monitor before removal.");
+    XCTAssertTrue(resultBefore != NULL && resultBefore->monitorId == g_dummyMonitor.monitorId,
+                  @"Should find monitor before removal.");
 
     kscmr_removeMonitor(&list, &g_dummyMonitor);
 
@@ -437,7 +480,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_dummyMonitor);
+    kscmr_addBuiltInMonitor(&list, &g_dummyMonitor);
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyEnabledState, @"Async-safe monitor should be enabled after activation.");
 
@@ -450,7 +493,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     // g_secondDummyMonitor uses default monitorFlags (KSCrashMonitorFlagNone)
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_secondDummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_secondDummyMonitor);
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_secondDummyEnabledState, @"Non-async-safe monitor should be enabled after activation.");
 
@@ -464,8 +507,8 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     // g_secondDummyMonitor has KSCrashMonitorFlagNone (default)
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_dummyMonitor);
-    kscmr_addMonitor(&list, &g_secondDummyMonitor);
+    kscmr_addBuiltInMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_secondDummyMonitor);
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyEnabledState, @"Async-safe monitor should be enabled after activation.");
     XCTAssertTrue(g_secondDummyEnabledState, @"Non-async-safe monitor should be enabled after activation.");
@@ -491,7 +534,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
 
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &combinedMonitor);
+    kscmr_addBuiltInMonitor(&list, &combinedMonitor);
     kscmr_enableMonitors(&list);
     XCTAssertTrue(g_dummyEnabledState, @"Combined-flags monitor should be enabled after activation.");
 
@@ -499,12 +542,28 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     XCTAssertFalse(g_dummyEnabledState, @"Monitor with AsyncSafe flag should be disabled regardless of other flags.");
 }
 
+- (void)testDisableAsyncSafeMonitorsSkipsPluginsWithoutAskingThem
+{
+    // A plugin declaring AsyncSafe is still a plugin: inside a crash handler its flags are not
+    // read, because reading them runs its code.
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
+    kscmr_enableMonitors(&list);
+    XCTAssertTrue(g_dummyEnabledState);
+    g_dummyMonitorFlagsCalls = 0;
+
+    kscmr_disableAsyncSafeMonitors(&list);
+    XCTAssertTrue(g_dummyEnabledState, @"A plugin is never disabled from inside a crash handler.");
+    XCTAssertEqual(g_dummyMonitorFlagsCalls, 0, @"A plugin's flags are never read inside a crash handler.");
+}
+
 - (void)testDisableAsyncSafeMonitorsIdempotent
 {
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addMonitor(&list, &g_dummyMonitor);
-    kscmr_addMonitor(&list, &g_secondDummyMonitor);
+    kscmr_addBuiltInMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_secondDummyMonitor);
     kscmr_enableMonitors(&list);
 
     kscmr_disableAsyncSafeMonitors(&list);
@@ -515,6 +574,168 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     kscmr_disableAsyncSafeMonitors(&list);
     XCTAssertFalse(g_dummyEnabledState, @"Async-safe monitor should still be disabled after second call.");
     XCTAssertTrue(g_secondDummyEnabledState, @"Non-async-safe monitor should still be enabled after second call.");
+}
+
+#pragma mark - What the System Knows About a Monitor
+
+static void addContextualInfo(KSCrashMonitorAPIList *list, KSCrash_ExceptionHandlingRequirements requirements)
+{
+    static KSCrash_MonitorContext context;
+    memset(&context, 0, sizeof(context));
+    context.requirements = requirements;
+    kscmr_addContextualInfoToEvent(list, &context);
+    free((void *)g_copiedEventID);
+    g_copiedEventID = strdup(context.eventID);
+}
+
+- (void)testIdAndFlagsAreAskedOnceWhenAdded
+{
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
+    XCTAssertEqual(g_dummyMonitorIdCalls, 1);
+    XCTAssertEqual(g_dummyMonitorFlagsCalls, 1);
+
+    kscmr_enableMonitors(&list);
+    XCTAssertTrue(kscmr_getMonitor(&list, "Dummy Monitor") != NULL);
+    kscmr_setMonitorEnabled(&list, &g_dummyMonitor, true);
+    kscmr_disableAsyncSafeMonitors(&list);
+    kscmr_disableAllMonitors(&list);
+    XCTAssertEqual(g_dummyMonitorIdCalls, 1, @"The id is never asked again.");
+    XCTAssertEqual(g_dummyMonitorFlagsCalls, 1, @"The flags are never asked again.");
+}
+
+- (void)testTheSystemHoldsAPluginsEnabledState
+{
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
+    XCTAssertFalse(kscmr_isMonitorEnabled(&list, &g_dummyMonitor));
+
+    kscmr_enableMonitors(&list);
+    XCTAssertTrue(g_dummyEnabledState, @"The plugin is told.");
+    XCTAssertTrue(kscmr_isMonitorEnabled(&list, &g_dummyMonitor));
+    // What the plugin itself says no longer matters.
+    g_dummyEnabledState = false;
+    XCTAssertTrue(kscmr_isMonitorEnabled(&list, &g_dummyMonitor));
+
+    kscmr_setMonitorEnabled(&list, &g_dummyMonitor, false);
+    XCTAssertFalse(kscmr_isMonitorEnabled(&list, &g_dummyMonitor));
+    XCTAssertEqual(g_dummyIsEnabledCalls, 0, @"A plugin is never asked whether it is enabled.");
+}
+
+- (void)testAPluginHearsOnlyChanges
+{
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
+    kscmr_enableMonitors(&list);
+    kscmr_setMonitorEnabled(&list, &g_dummyMonitor, true);
+    XCTAssertEqual(g_dummySetEnabledCalls, 1);
+
+    kscmr_disableAllMonitors(&list);
+    kscmr_setMonitorEnabled(&list, &g_dummyMonitor, false);
+    kscmr_removeMonitor(&list, &g_dummyMonitor);
+    XCTAssertEqual(g_dummySetEnabledCalls, 2, @"Disabling an already disabled plugin tells it nothing.");
+}
+
+- (void)testABuiltInIsAskedWhetherItIsEnabled
+{
+    // A built-in can fail to install its handler, so its own answer counts.
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    kscmr_addBuiltInMonitor(&list, &g_dummyMonitor);
+    kscmr_enableMonitors(&list);
+    XCTAssertTrue(kscmr_isMonitorEnabled(&list, &g_dummyMonitor));
+    g_dummyEnabledState = false;
+    XCTAssertFalse(kscmr_isMonitorEnabled(&list, &g_dummyMonitor));
+}
+
+- (void)testAPluginsHookRunsOnAnAsyncSafeEventWithoutAskingIt
+{
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
+
+    addContextualInfo(&list, (KSCrash_ExceptionHandlingRequirements) { .asyncSafety = true });
+    XCTAssertEqual(strlen(g_copiedEventID), 0u, @"A disabled plugin's hook does not run.");
+
+    kscmr_enableMonitors(&list);
+    addContextualInfo(&list, (KSCrash_ExceptionHandlingRequirements) { .asyncSafety = true });
+    XCTAssertEqual(strcmp(g_copiedEventID, g_eventID), 0, @"An enabled plugin's hook runs.");
+    XCTAssertEqual(g_dummyIsEnabledCalls, 0);
+}
+
+- (void)testAnAddWaitsForAnEarlierEntryStillBeingFilledIn
+{
+    // Another add of the same id has claimed entry 0 and is still filling it in when this add
+    // goes live in entry 1. This add must wait for it rather than skip it, then back out, so
+    // exactly one stays registered under the id.
+    KSCrashMonitorAPIList *list = calloc(1, sizeof(*list));
+    static char otherContext;
+    atomic_store(&list->entries[0].state, KSCrashMonitorEntryClaimed);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
+                   dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                       // An enable pass in the window turns on the add that is about to lose.
+                       kscmr_enableMonitors(list);
+                       KSCrashMonitorEntry *other = &list->entries[0];
+                       other->api = g_dummyMonitor;
+                       other->api.context = &otherContext;
+                       strlcpy(other->monitorId, "Dummy Monitor", sizeof(other->monitorId));
+                       other->kind = KSCrashMonitorKindPlugin;
+                       atomic_store(&other->state, KSCrashMonitorEntryLive);
+                   });
+
+    kscmr_testcode_setDuplicateIdAsserts(false);
+    XCTAssertFalse(kscmr_addPluginMonitor(list, &g_dummyMonitor), @"The later add backs out.");
+    kscmr_testcode_setDuplicateIdAsserts(true);
+    XCTAssertEqual(list->entries[0].state, KSCrashMonitorEntryLive);
+    XCTAssertEqual(list->entries[1].state, KSCrashMonitorEntryFree);
+    XCTAssertEqual(g_dummySetEnabledCalls, 2, @"Turned on by the enable pass, then off by the back-out.");
+    XCTAssertFalse(g_dummyEnabledState, @"A backed-out monitor is not left running.");
+    free(list);
+}
+
+static const char *tooLongMonitorId(__unused void *context)
+{
+    return "A-monitor-id-that-runs-past-the-sixty-four-bytes-the-registry-keeps";
+}
+
+- (void)testAnIdTooLongToKeepWholeIsRefused
+{
+    g_dummyMonitor.monitorId = tooLongMonitorId;
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    XCTAssertFalse(kscmr_addPluginMonitor(&list, &g_dummyMonitor));
+    XCTAssertTrue(kscmr_getMonitor(&list, tooLongMonitorId(NULL)) == NULL);
+}
+
+- (void)testAMonitorWithoutAHookIsSkipped
+{
+    g_dummyMonitor.addContextualInfoToEvent = NULL;
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
+    kscmr_enableMonitors(&list);
+
+    addContextualInfo(&list, (KSCrash_ExceptionHandlingRequirements) { .asyncSafety = true });
+    XCTAssertEqual(strlen(g_copiedEventID), 0u);
+}
+
+- (void)testAPluginInABuiltInsFreedSlotIsStillAPlugin
+{
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    kscmr_addBuiltInMonitor(&list, &g_dummyMonitor);
+    kscmr_removeMonitor(&list, &g_dummyMonitor);
+    kscmr_addPluginMonitor(&list, &g_secondDummyMonitor);
+    XCTAssertTrue(list.entries[0].state == KSCrashMonitorEntryLive &&
+                      list.entries[0].api.isEnabled == g_secondDummyMonitor.isEnabled,
+                  @"The plugin took the built-in's entry.");
+
+    g_secondDummyEnabledState = true;
+    XCTAssertFalse(kscmr_isMonitorEnabled(&list, &g_secondDummyMonitor), @"The system has not enabled it.");
+    XCTAssertEqual(g_secondDummyIsEnabledCalls, 0, @"It is not asked.");
 }
 
 @end

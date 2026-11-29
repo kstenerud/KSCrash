@@ -50,8 +50,9 @@ private final class DiskMonitorPlugin: MonitorPlugin, @unchecked Sendable {
     }
     private let state = UnfairLock(State())
 
-    /// Read by the `isEnabled` slot on the crash path, possibly with every
-    /// other thread suspended: a lock-free flag, never the state lock.
+    /// The last state the system set, read by the poller and the `isEnabled`
+    /// slot. The system holds the plugin's enabled state itself and never asks
+    /// this one on the crash path.
     private let enabled = AtomicFlag()
 
     init() {
@@ -68,8 +69,7 @@ private final class DiskMonitorPlugin: MonitorPlugin, @unchecked Sendable {
         api.pointee.isEnabled = { context in
             context.map { DiskMonitorPlugin.from($0).enabled.value } ?? false
         }
-        // A C function, not a Swift closure: it runs on the event path,
-        // where Swift must not.
+        // Runs inside the crash handler, so it is C.
         api.pointee.addContextualInfoToEvent = kscm_system_refreshFreeStorageAtEvent
         api.pointee.context = Unmanaged.passUnretained(self).toOpaque()
     }

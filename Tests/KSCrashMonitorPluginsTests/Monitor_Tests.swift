@@ -82,15 +82,16 @@ final class Monitor_Tests: XCTestCase {
         XCTAssertTrue(monitor.isInstalled)
     }
 
-    func testWrapperOwnsEnabledStateAndNotifiesChangesOnce() {
+    func testEachEnabledChangeIsNotifiedOnce() {
         let monitor = Monitor(TestMonitor.self)
         let api = monitor.api.pointee
-        install(monitor)
+        XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
+        defer { kscm_removeMonitor(monitor.api) }
 
         XCTAssertFalse(api.isEnabled(api.context))
-        api.setEnabled(true, api.context)
-        api.setEnabled(true, api.context)  // repeat: state unchanged, no second notification
-        api.setEnabled(false, api.context)
+        kscm_setMonitorEnabled(monitor.api, true)
+        kscm_setMonitorEnabled(monitor.api, true)  // repeat: state unchanged, no second notification
+        kscm_setMonitorEnabled(monitor.api, false)
 
         XCTAssertEqual(monitor.monitor.enabledChanges, [true, false])
         XCTAssertFalse(api.isEnabled(api.context))
@@ -133,14 +134,14 @@ final class Monitor_Tests: XCTestCase {
     func testRemovedMonitorLeavesTheRegistryAndItsIDFree() {
         do {
             let monitor = Monitor(TestMonitor.self)
-            XCTAssertTrue(kscm_addMonitor(monitor.api))
+            XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
             XCTAssertNotNil(kscm_getMonitor(TestMonitor.id))
             kscm_removeMonitor(monitor.api)
         }
         XCTAssertNil(kscm_getMonitor(TestMonitor.id))
         // The id is free again: a second bridge with the same id registers.
         let again = Monitor(TestMonitor.self)
-        XCTAssertTrue(kscm_addMonitor(again.api))
+        XCTAssertTrue(kscm_addPluginMonitor(again.api))
         kscm_removeMonitor(again.api)
     }
 
@@ -273,6 +274,70 @@ final class Monitor_Tests: XCTestCase {
             api.createStitchedReport(input, path, SidecarScope.report, api.context)
         }
         XCTAssertNil(failed)
+    }
+
+    func testHostReadsTheSystemsEnabledState() {
+        let monitor = Monitor(TestMonitor.self)
+        XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
+        defer { kscm_removeMonitor(monitor.api) }
+        XCTAssertFalse(monitor.monitor.host.isEnabled)
+
+        kscm_setMonitorEnabled(monitor.api, true)
+        XCTAssertTrue(monitor.monitor.host.isEnabled)
+        XCTAssertEqual(monitor.monitor.enabledChanges, [true])
+        kscm_setMonitorEnabled(monitor.api, false)
+        XCTAssertFalse(monitor.monitor.host.isEnabled)
+    }
+
+    func testHostFindsTheRegisteredCopyOfItsTable() {
+        // Install registers a copy of each plugin's table, not the bridge's own.
+        let monitor = Monitor(TestMonitor.self)
+        let copy = UnsafeMutablePointer<KSCrashMonitorAPI>.allocate(capacity: 1)
+        copy.initialize(to: monitor.api.pointee)
+        defer { copy.deallocate() }
+        XCTAssertTrue(kscm_addPluginMonitor(copy))
+        defer { kscm_removeMonitor(copy) }
+
+        kscm_setMonitorEnabled(copy, true)
+        XCTAssertTrue(monitor.monitor.host.isEnabled)
+    }
+
+    func testWithoutUnsafeCallbacksThereIsNoHook() {
+        // A crash handler calls this slot for every enabled plugin, so it must never be Swift.
+        let monitor = Monitor(TestMonitor.self)
+        XCTAssertNil(monitor.api.pointee.addContextualInfoToEvent)
+    }
+
+    final class UnsafeCallbacksMonitor: CrashMonitor {
+        static let id = "UnsafeCallbacksMonitor"
+        // Stands in for a C function; a test is not a crash handler.
+        static let hook: UnsafeMonitorCallbacks.WillHandleEvent = { eventContext, _ in
+            eventContext?.pointee.omitBinaryImages = true
+        }
+        init(host: MonitorHost<Void>, configuration: Void) {}
+        var unsafeCallbacks: UnsafeMonitorCallbacks {
+            UnsafeMonitorCallbacks(willHandleEvent: Self.hook)
+        }
+    }
+
+    func testWillHandleEventRunsInsideTheCrashHandlerWhileEnabled() {
+        let monitor = Monitor(UnsafeCallbacksMonitor.self)
+        XCTAssertEqual(
+            unsafeBitCast(monitor.api.pointee.addContextualInfoToEvent, to: UnsafeRawPointer?.self),
+            unsafeBitCast(UnsafeCallbacksMonitor.hook, to: UnsafeRawPointer?.self))
+
+        var list = KSCrashMonitorAPIList()
+        XCTAssertTrue(kscmr_addPluginMonitor(&list, monitor.api))
+        defer { kscmr_removeMonitor(&list, monitor.api) }
+        var context = KSCrash_MonitorContext()
+        context.requirements.asyncSafety = 1
+
+        kscmr_addContextualInfoToEvent(&list, &context)
+        XCTAssertFalse(context.omitBinaryImages, "the hook stays off while the monitor is disabled")
+
+        kscmr_setMonitorEnabled(&list, monitor.api, true)
+        kscmr_addContextualInfoToEvent(&list, &context)
+        XCTAssertTrue(context.omitBinaryImages)
     }
 
     func testAMonitorDeclaringNoReportWorkLeavesBothHooksNull() {

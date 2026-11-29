@@ -183,7 +183,7 @@ static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused con
     kscma_initAPI(&_testMonitorAPI);
     _testMonitorAPI.monitorId = finalizerTestMonitorId;
     _testMonitorAPI.createStitchedReport = finalizerTestStitchReport;
-    kscm_addMonitor(&_testMonitorAPI);
+    kscm_addPluginMonitor(&_testMonitorAPI);
 }
 
 #pragma mark - Null / Invalid Input
@@ -463,7 +463,7 @@ static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused con
     kscma_initAPI(&_failingMonitorAPI);
     _failingMonitorAPI.monitorId = failingMonitorId;
     _failingMonitorAPI.createStitchedReport = failingStitchReport;
-    kscm_addMonitor(&_failingMonitorAPI);
+    kscm_addPluginMonitor(&_failingMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];
@@ -491,7 +491,7 @@ static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused con
     kscma_initAPI(&_failingMonitorAPI);
     _failingMonitorAPI.monitorId = failingMonitorId;
     _failingMonitorAPI.createStitchedReport = failingStitchReport;
-    kscm_addMonitor(&_failingMonitorAPI);
+    kscm_addPluginMonitor(&_failingMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];
@@ -510,7 +510,7 @@ static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused con
     kscma_initAPI(&_noopMonitorAPI);
     _noopMonitorAPI.monitorId = noopMonitorId;
     _noopMonitorAPI.createStitchedReport = noopStitchReport;
-    kscm_addMonitor(&_noopMonitorAPI);
+    kscm_addPluginMonitor(&_noopMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];

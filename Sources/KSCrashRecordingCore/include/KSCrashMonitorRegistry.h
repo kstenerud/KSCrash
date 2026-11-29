@@ -37,29 +37,63 @@ extern "C" {
 #endif
 
 /*
- * Monitor list lockless algorithm:
+ * The monitor list.
  *
- * We choose an array of 100 entries because there will never be that many monitors in existence. No further allocations
- * are made.
- * - To iterate: Traverse the entire array, ignoring any null pointers.
- * - To add an entry:
- *   - Search the array for a hole (null pointer)
- *   - Try to atomically swap in the monitor API pointer.
- *   - If the swap fails, continue searching for the next hole and repeat.
- *   - Once a swap is successful, iterate again, removing duplicates in case someone else also added the same API.
- * - To remove an entry: Search for the pointer in the array and swap it for null.
+ * Each entry holds its own copy of everything the system knows about a monitor: its table, id
+ * and flags, taken once when it is added, plus its kind and, for a plugin, its enabled state.
+ * Nothing in an entry points into the monitor's memory except the table's own context. Reading
+ * takes no lock and calls no monitor code to learn about one, so it is safe inside a crash
+ * handler.
+ *
+ * Adding claims a free entry, fills it in, and only then publishes it as live, so a reader sees
+ * a whole entry or none. Removing is a test seam (the install fixes the monitors for the run):
+ * an entry it frees can be reused while a reader is still looking at it.
+ *
+ * There are 100 entries because there will never be that many monitors in existence. No
+ * allocations are made.
  */
 #define KSCRASH_MONITOR_API_COUNT 100
+
+/** How a monitor came to be registered, which decides what the system may ask of it. */
+typedef enum {
+    /** Registered through kscmr_addBuiltInMonitor; every callback is written to run inside a
+     *  crash handler. */
+    KSCrashMonitorKindBuiltIn,
+    /** Anything else. Inside a crash handler it runs only its event hook. */
+    KSCrashMonitorKindPlugin,
+} KSCrashMonitorKind;
+
+typedef enum {
+    KSCrashMonitorEntryFree = 0,
+    /** Being filled in or taken out; not to be read. */
+    KSCrashMonitorEntryClaimed,
+    KSCrashMonitorEntryLive,
+} KSCrashMonitorEntryState;
+
 typedef struct {
-    _Atomic(const KSCrashMonitorAPI *) apis[KSCRASH_MONITOR_API_COUNT];
+    /** The other fields are only to be read while this is live. */
+    _Atomic(uint8_t) state;
+    KSCrashMonitorAPI api;
+    /** Empty when the monitor reported no id. */
+    char monitorId[KSCRASH_MONITOR_ID_MAX_LENGTH];
+    KSCrashMonitorFlag flags;
+    KSCrashMonitorKind kind;
+    /** A plugin's enabled state, which the system owns. Unused for a built-in, which reports a
+     *  handler that failed to install through its own isEnabled. */
+    _Atomic(bool) isEnabled;
+} KSCrashMonitorEntry;
+
+typedef struct {
+    KSCrashMonitorEntry entries[KSCRASH_MONITOR_API_COUNT];
 } KSCrashMonitorAPIList;
 
-/** Copy every registered monitor api that implements createStitchedReport into `buffer`,
- * by value (so the caller never holds registry pointers across a walk), up to `capacity`.
+/** Copy every registered monitor that implements createStitchedReport into `buffer`, by value
+ * (so the caller never holds registry pointers across a walk), up to `capacity`.
  *
- * @return The number of apis copied.
+ * @return The number of monitors copied.
  */
-size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashMonitorAPI *buffer, size_t capacity);
+size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashStitchableMonitor *buffer,
+                                    size_t capacity);
 
 /**
  * Enable all added crash monitors.
@@ -98,19 +132,26 @@ void kscmr_notifyPostSystemEnable(KSCrashMonitorAPIList *monitorList);
 void kscmr_disableAllMonitors(KSCrashMonitorAPIList *monitorList);
 
 /**
- * Disables only crash monitors that have the KSCrashMonitorFlagAsyncSafe flag.
+ * Disables only built-in crash monitors that have the KSCrashMonitorFlagAsyncSafe flag.
  *
  * This is safe to call from a crash handler (signal handler context) because
  * it only disables monitors whose setEnabled() implementation is async-signal-safe.
  * Non-async-safe monitors (e.g., Memory, Watchdog) are skipped since
  * their cleanup may involve ObjC messaging or other non-signal-safe operations,
  * and they don't need cleanup anyway since the process is terminating.
+ * Plugins are skipped without being called.
  */
 void kscmr_disableAsyncSafeMonitors(KSCrashMonitorAPIList *monitorList);
 
 /**
- * Adds a crash monitor to the system.
+ * Adds a plugin monitor to the system.
  *
+ * A monitor whose id is KSCRASH_MONITOR_ID_MAX_LENGTH bytes or longer is not added.
+ *
+ * A monitor added here is a plugin, whatever flags it declares. The system holds its enabled
+ * state, and inside a crash handler it runs only its event hook (see KSCrashMonitorAPI).
+ *
+ * @param monitorList The list to add to.
  * @param api Pointer to the monitor's API.
  * @return `true` if the monitor was successfully added, `false` if it was not.
  *
@@ -121,7 +162,17 @@ void kscmr_disableAsyncSafeMonitors(KSCrashMonitorAPIList *monitorList);
  * depends on various factors, including the environment, debugger presence,
  * and async safety requirements.
  */
-bool kscmr_addMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
+bool kscmr_addPluginMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
+
+/**
+ * Adds a built-in monitor to the system, one whose every callback is written to run inside a
+ * crash handler. Only the built-in monitor table registers through here.
+ *
+ * @param monitorList The list to add to.
+ * @param api Pointer to the monitor's API.
+ * @return `true` if the monitor was added, under the same rules as kscmr_addPluginMonitor.
+ */
+bool kscmr_addBuiltInMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
 
 /**
  * Removes a crash monitor from the system.
@@ -133,7 +184,10 @@ bool kscmr_addMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAP
 void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
 
 /**
- * Iterates through all monitors and calls their `addContextualInfoToEvent` callback.
+ * Iterates through all enabled monitors and calls their `addContextualInfoToEvent` callback.
+ *
+ * Safe inside a crash handler: a plugin is never asked whether it is enabled, since the system
+ * holds that state.
  *
  * @param monitorList The list of monitors to iterate.
  * @param ctx The monitor context to be populated with contextual information.
@@ -141,11 +195,42 @@ void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonito
 void kscmr_addContextualInfoToEvent(KSCrashMonitorAPIList *monitorList, struct KSCrash_MonitorContext *ctx);
 
 /**
+ * Sets one registered monitor's enabled state, outside the bulk enable pass.
+ *
+ * Applies the same debugger policy as kscmr_enableMonitors: while a debugger is attached, a
+ * monitor flagged KSCrashMonitorFlagDebuggerUnsafe stays disabled. Does nothing for a monitor
+ * that is not registered.
+ *
+ * @param monitorList The list holding the monitor.
+ * @param api The monitor's API: the table it was added with, or the one kscmr_getMonitor returned.
+ * @param enabled The state to set.
+ */
+void kscmr_setMonitorEnabled(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api, bool enabled);
+
+/**
+ * Whether a registered monitor is enabled.
+ *
+ * @param monitorList The list holding the monitor.
+ * @param api The monitor's API: the table it was added with, or the one kscmr_getMonitor returned.
+ * @return false for a monitor that is not registered.
+ */
+bool kscmr_isMonitorEnabled(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
+
+/**
+ * Whether the monitor registered under `monitorId` is enabled.
+ *
+ * @param monitorList The list holding the monitor.
+ * @param monitorId The monitor's id.
+ * @return false when no monitor is registered under that id.
+ */
+bool kscmr_isMonitorEnabledById(KSCrashMonitorAPIList *monitorList, const char *monitorId);
+
+/**
  * Retrieves a monitor from the list by its unique identifier.
  *
  * @param monitorList The list of monitors to search.
  * @param monitorId The unique identifier of the monitor to retrieve.
- * @return A pointer to the monitor's API, or NULL if no monitor with the given ID exists.
+ * @return The registry's copy of the monitor's API, or NULL if no monitor with the given ID exists.
  */
 const KSCrashMonitorAPI *kscmr_getMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId);
 
