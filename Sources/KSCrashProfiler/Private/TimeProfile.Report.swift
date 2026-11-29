@@ -237,7 +237,7 @@ extension ProfileMonitor {
         // install, long before this lazy static is first touched. Without this the monitor
         // would stay disabled for the process lifetime, where the pre-bridge implementation
         // defaulted to enabled.
-        kscm_setMonitorEnabled(bridge.api, true)
+        kscm_setMonitorEnabled(ProfileMonitor.id, true)
         return bridge
     }()
 }

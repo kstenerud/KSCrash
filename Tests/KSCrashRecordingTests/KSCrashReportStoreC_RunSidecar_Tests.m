@@ -801,7 +801,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded[@"test_stitch"], @"hello from sidecar");
 
-    kscm_removeMonitor(&api);
+    kscm_removeMonitor(api.monitorId(api.context));
 }
 
 - (void)testThrowingStitchCallbackIsContainedAndDoesNotPoisonTheStore
@@ -828,7 +828,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSString *path = [NSString stringWithFormat:@"%s/00000000000000000001-%@.json", _storeConfig.reportsPath, reportID];
     XCTAssertFalse(kscrs_finalizeReport(path.UTF8String, reportID.UTF8String));
 
-    kscm_removeMonitor(&api);
+    kscm_removeMonitor(api.monitorId(api.context));
 
     // The regression this pins: an exception unwinding through the walk used to leave the
     // store mutex locked, so this next call deadlocked forever.
@@ -855,7 +855,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     XCTAssertEqualObjects(decoded[@"final_pass"], @YES, @"the final pass must run on read");
     XCTAssertEqualObjects(decoded[@"final_pass_sidecar_path"], @"null", @"the final pass has no sidecar file");
 
-    kscm_removeMonitor(&api);
+    kscm_removeMonitor(api.monitorId(api.context));
 }
 
 // The store must reach session stitching even when there is no Lifecycle file to enumerate.
@@ -976,8 +976,8 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSData *data = [NSData dataWithBytesNoCopy:raw length:strlen(raw) freeWhenDone:YES];
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded[@"ordered"], @"from-B");
-    kscm_removeMonitor(&apiA);
-    kscm_removeMonitor(&apiB);
+    kscm_removeMonitor(apiA.monitorId(apiA.context));
+    kscm_removeMonitor(apiB.monitorId(apiB.context));
 
     // Flip the priorities: A now wins, proving the order follows priority, not registration or the
     // directory listing.
@@ -990,8 +990,8 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSData *data2 = [NSData dataWithBytesNoCopy:raw2 length:strlen(raw2) freeWhenDone:YES];
     NSDictionary *decoded2 = [KSJSONCodec decode:data2 options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded2[@"ordered"], @"from-A");
-    kscm_removeMonitor(&apiA);
-    kscm_removeMonitor(&apiB);
+    kscm_removeMonitor(apiA.monitorId(apiA.context));
+    kscm_removeMonitor(apiB.monitorId(apiB.context));
 }
 
 - (void)testRunSidecarNotStitchedWhenNoMatchingSidecar
@@ -1012,7 +1012,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertNil(decoded[@"test_stitch"]);
 
-    kscm_removeMonitor(&api);
+    kscm_removeMonitor(api.monitorId(api.context));
 }
 
 - (void)testRunSidecarNotStitchedWithoutRegisteredMonitor
@@ -1057,7 +1057,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     XCTAssertEqualObjects(decoded1[@"test_stitch"], @"shared data");
     XCTAssertEqualObjects(decoded2[@"test_stitch"], @"shared data");
 
-    kscm_removeMonitor(&api);
+    kscm_removeMonitor(api.monitorId(api.context));
 }
 
 - (NSString *)writeLargeReportWithRunId:(NSString *)runId reportKeyEarly:(BOOL)reportKeyEarly

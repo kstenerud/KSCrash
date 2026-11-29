@@ -85,6 +85,14 @@ static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused con
 
 #pragma mark - Tests
 
+/** Removes a monitor a test registered. A test that never set it up leaves the table zeroed. */
+static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
+{
+    if (api->monitorId != NULL) {
+        kscm_removeMonitor(api->monitorId(api->context));
+    }
+}
+
 @interface KSCrashReportFinalizer_Tests : FileBasedTestCase
 @end
 
@@ -107,9 +115,9 @@ static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused con
 - (void)tearDown
 {
     kscrs_setStitchConfig(NULL);
-    kscm_removeMonitor(&_testMonitorAPI);
-    kscm_removeMonitor(&_failingMonitorAPI);
-    kscm_removeMonitor(&_noopMonitorAPI);
+    removeMonitorIfSet(&_testMonitorAPI);
+    removeMonitorIfSet(&_failingMonitorAPI);
+    removeMonitorIfSet(&_noopMonitorAPI);
     [super tearDown];
 }
 

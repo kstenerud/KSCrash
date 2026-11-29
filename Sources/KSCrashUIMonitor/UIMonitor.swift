@@ -63,22 +63,20 @@ public final class UIMonitor: CrashMonitor, @unchecked Sendable {
     // Install runs on any thread, and UIKit is read on the main thread. On the main thread the
     // values are recorded before enabling returns; from another thread they land on the main
     // queue's next turn, and a report written before then goes without them.
-    // Each pass applies whatever the flag says when it runs, so passes that land out of order
-    // still leave the observers matching the last change.
     public func enabledDidChange(_ isEnabled: Bool) {
         if Thread.isMainThread {
-            MainActor.assumeIsolated { applyEnabledState() }
+            MainActor.assumeIsolated { apply(isEnabled) }
         } else {
             // Weak: the host reaches the bridge unowned, and a pass that outlives the bridge has
             // nothing left to apply.
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated { self?.applyEnabledState() }
+                MainActor.assumeIsolated { self?.apply(isEnabled) }
             }
         }
     }
 
-    @MainActor private func applyEnabledState() {
-        if host.isEnabled {
+    @MainActor private func apply(_ isEnabled: Bool) {
+        if isEnabled {
             guard observers == nil else { return }
             observers = Self.start()
             #if os(iOS) || os(tvOS) || os(visionOS)

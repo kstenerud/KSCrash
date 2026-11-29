@@ -139,8 +139,9 @@ A monitor's kind comes from how it was registered, never from what it declares:
 `kscm_addBuiltInMonitor` registers a built-in, and only the built-in table (`setMonitors` in
 `KSCrashC.c`) uses it; everything else, `kscm_addPluginMonitor` included, is a plugin. The registry asks
 a monitor for its id and flags once, when it is added, and answers from that record from then on.
-It holds each plugin's enabled state itself (the enable pass and `kscm_setMonitorEnabled` set it);
-built-ins still answer `isEnabled`, because Signal, MachException, CPPException and NSException
+It holds each plugin's enabled state itself (the enable pass and `kscm_setMonitorEnabled` set it),
+counting a plugin enabled only once its enable callback returns and no longer before its disable
+callback runs; built-ins still answer `isEnabled`, because Signal, MachException, CPPException and NSException
 report a handler that failed to install.
 
 Inside a crash handler no plugin code runs except its `addContextualInfoToEvent`, which must
