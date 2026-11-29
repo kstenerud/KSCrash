@@ -73,26 +73,40 @@ import XCTest
             XCTAssertEqual(flags, .plugin)
         }
 
+        /// The system holds a plugin's enabled state, so these drive the bridge through a registry
+        /// the way install does. A list of its own keeps the shared bridge out of the process-wide
+        /// registry, which the end-to-end test below registers it in after install.
+        private func withRegisteredBridge(_ body: (inout KSCrashMonitorAPIList) -> Void) {
+            var list = KSCrashMonitorAPIList()
+            XCTAssertTrue(kscmr_addPluginMonitor(&list, Self.bridge.api))
+            body(&list)
+            kscmr_removeMonitor(&list, Self.bridge.api)
+        }
+
         func testEnableDisable() {
-            let api = Self.bridge.api.pointee
-            XCTAssertFalse(api.isEnabled(api.context))
+            withRegisteredBridge { list in
+                let api = Self.bridge.api
+                XCTAssertFalse(kscmr_isMonitorEnabled(&list, api))
 
-            api.setEnabled(true, api.context)
-            XCTAssertTrue(api.isEnabled(api.context))
+                kscmr_setMonitorEnabled(&list, api, true)
+                XCTAssertTrue(kscmr_isMonitorEnabled(&list, api))
 
-            api.setEnabled(false, api.context)
-            XCTAssertFalse(api.isEnabled(api.context))
+                kscmr_setMonitorEnabled(&list, api, false)
+                XCTAssertFalse(kscmr_isMonitorEnabled(&list, api))
+            }
         }
 
         func testIdempotentEnable() {
-            let api = Self.bridge.api.pointee
-            api.setEnabled(true, api.context)
-            api.setEnabled(true, api.context)
-            XCTAssertTrue(api.isEnabled(api.context))
+            withRegisteredBridge { list in
+                let api = Self.bridge.api
+                kscmr_setMonitorEnabled(&list, api, true)
+                kscmr_setMonitorEnabled(&list, api, true)
+                XCTAssertTrue(kscmr_isMonitorEnabled(&list, api))
 
-            api.setEnabled(false, api.context)
-            api.setEnabled(false, api.context)
-            XCTAssertFalse(api.isEnabled(api.context))
+                kscmr_setMonitorEnabled(&list, api, false)
+                kscmr_setMonitorEnabled(&list, api, false)
+                XCTAssertFalse(kscmr_isMonitorEnabled(&list, api))
+            }
         }
 
         func testMonitorPlugin() {
@@ -137,8 +151,8 @@ import XCTest
             }
             // The bridge's `init` callback already ran once above with an empty callbacks
             // table; adding it to the live registry re-runs `init`, this time with the real
-            // exception-handling callbacks the install brought up (see kscm_addMonitor).
-            kscm_addMonitor(bridge.api)
+            // exception-handling callbacks the install brought up (see kscm_addPluginMonitor).
+            kscm_addPluginMonitor(bridge.api)
             kscm_setMonitorEnabled(bridge.api, true)
             return reports
         }()

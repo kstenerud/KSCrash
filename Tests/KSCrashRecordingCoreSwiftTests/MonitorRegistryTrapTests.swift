@@ -40,6 +40,9 @@
         // passes and the duplicate-id assert is the only thing that can kill the child.
         kscma_initAPI(api)
         api.pointee.monitorId = { _ in UnsafePointer(duplicateID) }
+        // A context of its own is what makes this a different monitor from another built the
+        // same way, rather than the same one added twice.
+        api.pointee.context = UnsafeMutableRawPointer(api)
         return api
     }
 
@@ -52,8 +55,8 @@
     /// thing that can kill the child.
     @Test func duplicateMonitorIDTrapsInDebugBuilds() async {
         await #expect(processExitsWith: .failure) {
-            _ = kscm_addMonitor(monitorWithDuplicateID())
-            _ = kscm_addMonitor(monitorWithDuplicateID())
+            _ = kscm_addPluginMonitor(monitorWithDuplicateID())
+            _ = kscm_addPluginMonitor(monitorWithDuplicateID())
         }
     }
 

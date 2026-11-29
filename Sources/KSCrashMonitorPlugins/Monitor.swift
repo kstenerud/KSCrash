@@ -30,13 +30,13 @@ import KSCrashRecordingCore
 import KSCrashSwiftCore
 
 /// The non-generic half of the bridge, owning everything C-facing (the api table, the id
-/// string, the callbacks, the enabled flag) plus type-erased hooks that `Monitor<M>` fills
+/// string, the callbacks) plus type-erased hooks that `Monitor<M>` fills
 /// with closures. The C trampolines recover this class from the api's opaque context pointer.
 ///
 /// Consumers use `Monitor<M>`; `api` is this class's only public member.
 ///
 /// `@unchecked Sendable`: the pointers are immutable for the bridge's lifetime, and the only
-/// mutable state is the lock-guarded callbacks and the atomic enabled flag.
+/// mutable state is the lock-guarded callbacks.
 public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
 
     /// The C monitor api, alive for the bridge's lifetime (bridges live in `config.plugins`
@@ -52,16 +52,13 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
     }
     private let lock = UnfairLock(BridgeState())
 
-    // Lock-free on both sides: this is read during crash handling, where other threads are
-    // suspended and taking a lock could deadlock.
-    private let enabled = AtomicFlag()
-
     var callbacks: KSCrash_ExceptionHandlerCallbacks? {
         lock.withLock { $0.callbacks }
     }
 
-    /// The bridge owns the enabled flag; monitors only get `enabledDidChange` notifications.
-    var isEnabled: Bool { enabled.value }
+    /// Whether the system has this monitor enabled. Asked by id because install registers a copy
+    /// of this table, never the table itself.
+    var isEnabled: Bool { kscm_isMonitorEnabledById(monitorIdC) }
 
     /// True once the pipeline has connected (install ran); handle() refuses before then.
     var isInstalled: Bool { lock.withLock { $0.callbacks != nil } }
@@ -89,7 +86,9 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
         super.init()
 
         // Trampolines must be literal non-capturing closures; each recovers the bridge from
-        // the opaque context pointer.
+        // the opaque context pointer. None of them runs inside a crash handler, which is why the
+        // event hook is not one of them: it is the monitor's own C function, or NULL (see
+        // Monitor<M>.init).
         self.api.initialize(
             to:
                 KSCrashMonitorAPI(
@@ -106,19 +105,15 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
                         MonitorCore.from(context)?.flags ?? []
                     },
                     setEnabled: { isEnabled, context in
-                        guard let bridge = MonitorCore.from(context) else { return }
-                        // The flag is the source of truth (`host.isEnabled` reads it); the
-                        // notification is advisory. Concurrent calls can deliver it in the
-                        // opposite order to the flag, which is not worth a lock here: the
-                        // flag is read during crash handling, where taking one can deadlock.
-                        if bridge.enabled.exchange(isEnabled) != isEnabled {
-                            bridge.enabledChangeHandler(isEnabled)
-                        }
+                        // The system calls this only when the state changes. Concurrent changes
+                        // can arrive in the opposite order, which a monitor settles by reading
+                        // `host.isEnabled`.
+                        MonitorCore.from(context)?.enabledChangeHandler(isEnabled)
                     },
                     isEnabled: { context in
                         MonitorCore.from(context)?.isEnabled ?? false
                     },
-                    addContextualInfoToEvent: { _, _ in },
+                    addContextualInfoToEvent: nil,
                     notifyPostMonitorsEnabled: { context in
                         MonitorCore.from(context)?.monitorsDidEnableHandler()
                     },
@@ -145,12 +140,13 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
     }
 
     deinit {
-        // The registry stores `api` raw, so freeing it while still registered leaves the
-        // next event dereferencing freed memory, possibly in a crash handler. Asking the
-        // registry is the real question; `isInstalled` stays true after a correct
-        // `kscm_removeMonitor`, which only calls setEnabled(false) on the way out.
+        // The registry's copy of the table carries this bridge as its context, so releasing the
+        // bridge while still registered leaves the next event calling into freed memory,
+        // possibly in a crash handler. Asking the registry is the real question; `isInstalled`
+        // stays true after a correct `kscm_removeMonitor`, which only calls setEnabled(false)
+        // on the way out.
         assert(
-            kscm_getMonitor(monitorIdC) != UnsafePointer(api),
+            kscm_getMonitor(monitorIdC)?.pointee.context != api.pointee.context,
             "a monitor bridge was released while still registered; bridges must outlive their registration")
         api.deinitialize(count: 1)
         api.deallocate()
@@ -171,8 +167,7 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
     /// The hosted monitor.
     public var monitor: M { _monitor }
 
-    /// The monitor's enabled state, owned by the bridge; monitors only get the
-    /// `enabledDidChange` notification, not this flag itself.
+    /// Whether the system has the monitor enabled. False until it is registered.
     public override var isEnabled: Bool { super.isEnabled }
 
     /// True once the pipeline has connected (install ran); `host.handle` refuses before then.
@@ -185,6 +180,11 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
         // `super.init` escapes self through api.context; the C side only calls back after
         // registration, which cannot happen before this initializer returns.
         self._monitor = M(host: MonitorHost(bridge: self), configuration: configuration)
+
+        // Read once: what a monitor does inside a crash handler is fixed when it is created.
+        if let willHandleEvent = monitor.unsafeCallbacks.willHandleEvent {
+            api.pointee.addContextualInfoToEvent = willHandleEvent
+        }
 
         // The bridge outlives the hooks' every invocation; unowned avoids the cycle
         // bridge → hook → bridge.

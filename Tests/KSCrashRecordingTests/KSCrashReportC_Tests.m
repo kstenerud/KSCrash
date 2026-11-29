@@ -143,7 +143,7 @@ static KSCrashMonitorAPI g_nullContractMonitorAPI;
     kscma_initAPI(monitorAPI);
     monitorAPI->monitorId = idFunc;
     monitorAPI->writeInReportSection = section;
-    kscm_addMonitor(monitorAPI);
+    kscm_addPluginMonitor(monitorAPI);
 
     struct KSMachineContext machineContext = { 0 };
     XCTAssertTrue(ksmc_getContextForThread(pthread_mach_thread_np(pthread_self()), &machineContext, true));
@@ -384,7 +384,7 @@ static KSCrashMonitorAPI g_nullContractMonitorAPI;
     kscma_initAPI(&g_nullContractMonitorAPI);
     g_nullContractMonitorAPI.monitorId = nullContractMonitorId;
     g_nullContractMonitorAPI.writeInReportSection = nullContractWriteSection;
-    kscm_addMonitor(&g_nullContractMonitorAPI);
+    kscm_addPluginMonitor(&g_nullContractMonitorAPI);
 
     NSString *path = [self temporaryReportPath];
     @try {

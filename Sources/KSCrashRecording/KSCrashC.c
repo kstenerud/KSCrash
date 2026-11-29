@@ -85,18 +85,26 @@ _Static_assert(sizeof(KSCrashMonitorType) == sizeof(unsigned long), "KSCrashMoni
 static const struct KSCrashMonitorMapping {
     KSCrashMonitorType type;
     KSCrashMonitorAPI *(*getAPI)(void);
-} g_monitorMappings[] = { { KSCrashMonitorTypeMachException, kscm_machexception_getAPI },
-                          { KSCrashMonitorTypeSignal, kscm_signal_getAPI },
-                          { KSCrashMonitorTypeCPPException, kscm_cppexception_getAPI },
-                          { KSCrashMonitorTypeNSException, kscm_nsexception_getAPI },
-                          { KSCrashMonitorTypeUserReported, kscm_user_getAPI },
-                          { KSCrashMonitorTypeSystem, kscm_system_getAPI },
-                          { KSCrashMonitorTypeTermination, kscm_termination_getAPI },
-                          { KSCrashMonitorTypeApplicationState, kscm_lifecycle_getAPI },
-                          { KSCrashMonitorTypeZombie, kscm_zombie_getAPI },
-                          { KSCrashMonitorTypeHang, kscm_watchdog_getAPI },
-                          { KSCrashMonitorTypeUserInfo, kscm_userinfo_getAPI },
-                          { KSCrashMonitorTypeResource, kscm_resource_getAPI } };
+} g_monitorMappings[] = {
+// A platform without the mechanism gets no monitor for it, rather than an empty table registered
+// in its place.
+#if KSCRASH_HAS_MACH
+    { KSCrashMonitorTypeMachException, kscm_machexception_getAPI },
+#endif
+#if KSCRASH_HAS_SIGNAL
+    { KSCrashMonitorTypeSignal, kscm_signal_getAPI },
+#endif
+    { KSCrashMonitorTypeCPPException, kscm_cppexception_getAPI },
+    { KSCrashMonitorTypeNSException, kscm_nsexception_getAPI },
+    { KSCrashMonitorTypeUserReported, kscm_user_getAPI },
+    { KSCrashMonitorTypeSystem, kscm_system_getAPI },
+    { KSCrashMonitorTypeTermination, kscm_termination_getAPI },
+    { KSCrashMonitorTypeApplicationState, kscm_lifecycle_getAPI },
+    { KSCrashMonitorTypeZombie, kscm_zombie_getAPI },
+    { KSCrashMonitorTypeHang, kscm_watchdog_getAPI },
+    { KSCrashMonitorTypeUserInfo, kscm_userinfo_getAPI },
+    { KSCrashMonitorTypeResource, kscm_resource_getAPI }
+};
 
 static const size_t g_monitorMappingCount = sizeof(g_monitorMappings) / sizeof(g_monitorMappings[0]);
 
@@ -439,7 +447,7 @@ static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count)
     }
     for (int i = 0; i < count; i++) {
         g_plugins[i] = apis[i];
-        if (!kscm_addMonitor(&g_plugins[i])) {
+        if (!kscm_addPluginMonitor(&g_plugins[i])) {
             const char *id = g_plugins[i].monitorId != NULL ? g_plugins[i].monitorId(g_plugins[i].context) : NULL;
             KSLOG_ERROR("The registry refused plugin \"%s\"; failing the install", id != NULL ? id : "<unset>");
             clearPluginMonitors();
@@ -450,8 +458,8 @@ static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count)
     return true;
 }
 
-// Undoes setPluginMonitors. The registry holds pointers into g_plugins, whose
-// context fields are unretained references owned by the caller: a failed
+// Undoes setPluginMonitors. The registry's entries hold copies of these tables,
+// whose context fields are unretained references owned by the caller: a failed
 // install releases them, so the entries must go before they dangle.
 static void clearPluginMonitors(void)
 {
@@ -471,7 +479,7 @@ static void setMonitors(KSCrashMonitorType monitorTypes)
         KSCrashMonitorAPI *api = g_monitorMappings[i].getAPI();
         if (api != NULL) {
             if (effectiveMonitorTypes & g_monitorMappings[i].type) {
-                kscm_addMonitor(api);
+                kscm_addBuiltInMonitor(api);
             } else {
                 kscm_removeMonitor(api);
             }
@@ -1051,9 +1059,10 @@ void kscrash_testcode_clearPluginMonitors(void)
     clearPluginMonitors();
 }
 
-// The registry stores pointers into g_plugins, so a test that registers its own
-// plugins overwrites the tables the live entries point at. Saving and restoring
-// the table keeps those entries pointing at what they described before.
+// g_plugins records which tables this install registered, so a failed install
+// knows what to take back out. A test that registers its own plugins overwrites
+// that record; saving and restoring it keeps the record matching the live
+// install's entries.
 __attribute__((unused))  // For tests. Declared as extern in TestCase
 void *
 kscrash_testcode_savePluginMonitors(void)
