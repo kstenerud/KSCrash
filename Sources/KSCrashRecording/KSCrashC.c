@@ -873,7 +873,9 @@ KSCrashInstallErrorCode
 
     kscm_setEventCallbackWithResult(onExceptionEvent);
 
-    setPluginMonitors(pluginAPIs, pluginCount);
+    if (!setPluginMonitors(pluginAPIs, pluginCount)) {
+        return KSCrashInstallErrorInvalidParameter;
+    }
     // Plugins are excluded from the "any crash monitor active" verdict by design, and a
     // reporter-only process has no crash monitors, so the verdict is meaningless here.
     (void)kscm_enableMonitors();

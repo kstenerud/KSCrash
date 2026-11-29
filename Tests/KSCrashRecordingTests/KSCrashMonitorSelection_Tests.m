@@ -27,6 +27,7 @@
 #import <XCTest/XCTest.h>
 #import "KSSystemCapabilities.h"
 
+#import "KSCrashC.h"
 #import "KSCrashMonitor.h"
 #import "KSCrashMonitorAPI.h"
 #import "KSCrashMonitorType.h"
@@ -109,6 +110,29 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     XCTAssertEqual(kscm_getMonitor("Zombie"), NULL);
     kscrash_testcode_setMonitors(KSCrashMonitorTypeAll);
     XCTAssertNotEqual(kscm_getMonitor("Zombie"), NULL);
+}
+
+- (void)testARefusedPluginFailsTheCorpseInstall
+{
+    // A reporter-only process exists to run its plugins, so one it cannot register leaves
+    // nothing worth installing.
+    if (kscrash_isInstalled()) {
+        XCTSkip(@"Another suite installed this process first, so a corpse install is refused as "
+                @"already installed before it reaches its plugins.");
+    }
+    KSCrashMonitorAPI apis[KSC_MAX_PLUGINS + 1];
+    for (size_t i = 0; i < sizeof(apis) / sizeof(apis[0]); i++) {
+        memset(&apis[i], 0, sizeof(apis[i]));
+        kscma_initAPI(&apis[i]);
+        apis[i].monitorId = pluginMonitorId;
+    }
+    NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+
+    XCTAssertEqual(kscrash_installForCorpseReporting(root.fileSystemRepresentation, apis, KSC_MAX_PLUGINS + 1),
+                   KSCrashInstallErrorInvalidParameter);
+    XCTAssertFalse(kscrash_isInstalled());
+    XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
+    [NSFileManager.defaultManager removeItemAtPath:root error:nil];
 }
 
 - (void)testClearingPluginMonitorsUnregistersAndDisablesThem
