@@ -65,7 +65,6 @@ static id g_appStateObserver = nil;
 static dispatch_source_t g_taskRoleHeartbeatTimer = NULL;
 
 static atomic_bool g_isEnabled = false;
-static _Atomic KSCrashAppTransitionState g_transitionState = KSCrashAppTransitionStateStartup;
 
 /** Write the current task role to the sidecar if it changed.
  *  Call under the sidecar lock.
@@ -223,8 +222,6 @@ bool kslifecycle_getSnapshotForRunID(const char *runID, KSCrash_LifecycleData *o
 
 static void onTransitionState(KSCrashAppTransitionState transitionState)
 {
-    atomic_store_explicit(&g_transitionState, transitionState, memory_order_relaxed);
-
     ks_spinlock_lock(&g_sidecarLock);
     KSCrash_LifecycleData *sc = g_sidecar;
     if (sc == NULL) {
@@ -338,11 +335,6 @@ const KSCrash_AppState *kscrashstate_currentState(void)
     return &state;
 }
 #pragma clang diagnostic pop
-
-KSCrashAppTransitionState kslifecycle_currentTransitionState(void)
-{
-    return atomic_load_explicit(&g_transitionState, memory_order_relaxed);
-}
 
 // ============================================================================
 #pragma mark - Monitor API -
