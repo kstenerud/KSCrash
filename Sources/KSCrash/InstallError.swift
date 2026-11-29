@@ -36,8 +36,6 @@ public enum InstallError: Error, Equatable, Sendable {
     case couldNotInitializeMemory
     case couldNotInitializeCrashState
     case couldNotSetLogFilename
-    /// A plugin could not be registered: its id is already registered, or there are more
-    /// plugins than the install takes.
     case couldNotRegisterPlugin
     /// The app group container could not be resolved; the string is the group identifier.
     case containerUnavailable(String)
