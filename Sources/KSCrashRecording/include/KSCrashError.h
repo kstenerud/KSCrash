@@ -55,7 +55,10 @@ typedef
   KSCrashInstallErrorCouldNotInitializeStore,
   KSCrashInstallErrorCouldNotInitializeMemory,
   KSCrashInstallErrorCouldNotInitializeCrashState,
-  KSCrashInstallErrorCouldNotSetLogFilename }
+  KSCrashInstallErrorCouldNotSetLogFilename,
+  /** A plugin could not be registered: its id is already registered, or there are more plugins
+   *  than the install takes. */
+  KSCrashInstallErrorCouldNotRegisterPlugin }
 #ifndef __OBJC__
 KSCrashInstallErrorCode
 #endif

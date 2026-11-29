@@ -129,7 +129,7 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
 
     XCTAssertEqual(kscrash_installForCorpseReporting(root.fileSystemRepresentation, apis, KSC_MAX_PLUGINS + 1),
-                   KSCrashInstallErrorInvalidParameter);
+                   KSCrashInstallErrorCouldNotRegisterPlugin);
     XCTAssertFalse(kscrash_isInstalled());
     XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
     [NSFileManager.defaultManager removeItemAtPath:root error:nil];

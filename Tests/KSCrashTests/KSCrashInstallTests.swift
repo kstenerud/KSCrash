@@ -88,6 +88,10 @@ final class KSCrashInstallTests: XCTestCase {
         }
     }
 
+    func test_aRefusedPlugin_isNamedInTheSwiftError() {
+        XCTAssertEqual(InstallError(code: .couldNotRegisterPlugin), .couldNotRegisterPlugin)
+    }
+
     func test_secondInstall_throwsAlreadyInstalled() {
         XCTAssertThrowsError(try KSCrash.shared.install(InstallConfiguration(namespace: "Again"))) { error in
             XCTAssertEqual(error as? InstallError, .alreadyInstalled)
