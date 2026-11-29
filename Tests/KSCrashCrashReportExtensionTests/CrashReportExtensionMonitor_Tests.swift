@@ -74,7 +74,7 @@ final class CrashReportExtensionMonitor_Tests: XCTestCase {
             // bridge to the live registry (its init reran with the real callbacks) and read
             // back from that install's report area.
             guard kscm_addPluginMonitor(CorpseReporting.bridge.api) else { return false }
-            kscm_setMonitorEnabled(CorpseReporting.bridge.api, true)
+            kscm_setMonitorEnabled(CrashReportExtensionMonitor.id, true)
             guard let runs = kscrash_getRunSummariesPath() else { return false }
             reportsDirectory = URL(fileURLWithPath: String(cString: runs))
                 .deletingLastPathComponent().appendingPathComponent("Reports")

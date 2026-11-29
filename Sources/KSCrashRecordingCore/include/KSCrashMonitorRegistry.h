@@ -46,8 +46,9 @@ extern "C" {
  * handler.
  *
  * Adding claims a free entry, fills it in, and only then publishes it as live, so a reader sees
- * a whole entry or none. Removing is a test seam (the install fixes the monitors for the run):
- * an entry it frees can be reused while a reader is still looking at it.
+ * a whole entry or none. Monitors are added and removed from one thread, one change at a time;
+ * a change that overlaps another is refused. Removing is a test seam (the install fixes the
+ * monitors for the run): an entry it frees can be reused while a reader is still looking at it.
  *
  * There are 100 entries because there will never be that many monitors in existence. No
  * allocations are made.
@@ -85,6 +86,8 @@ typedef struct {
 
 typedef struct {
     KSCrashMonitorEntry entries[KSCRASH_MONITOR_API_COUNT];
+    /** Set while an add or a removal is under way. */
+    _Atomic(bool) isChanging;
 } KSCrashMonitorAPIList;
 
 /** Copy every registered monitor that implements createStitchedReport into `buffer`, by value
@@ -155,12 +158,8 @@ void kscmr_disableAsyncSafeMonitors(KSCrashMonitorAPIList *monitorList);
  * @param api Pointer to the monitor's API.
  * @return `true` if the monitor was successfully added, `false` if it was not.
  *
- * This function attempts to add a monitor to the system. Monitors with `NULL`
- * identifiers or identical identifiers to already added monitors are not
- * added to avoid issues and duplication. Even if a monitor is successfully
- * added, it does not guarantee that the monitor will be activated. Activation
- * depends on various factors, including the environment, debugger presence,
- * and async safety requirements.
+ * The id is the monitor's identity, and every other call names the monitor by it. A monitor
+ * without an id, or with one already registered, is not added. Being added does not enable it.
  */
 bool kscmr_addPluginMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
 
@@ -175,13 +174,12 @@ bool kscmr_addPluginMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMon
 bool kscmr_addBuiltInMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
 
 /**
- * Removes a crash monitor from the system.
+ * Disables and removes the monitor registered under `monitorId`. Does nothing when there is none.
  *
- * @param api Pointer to the monitor's API.
- *
- * If the monitor is found, it is removed from the system.
+ * @param monitorList The list holding the monitor.
+ * @param monitorId The monitor's id.
  */
-void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
+void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId);
 
 /**
  * Iterates through all enabled monitors and calls their `addContextualInfoToEvent` callback.
@@ -202,19 +200,10 @@ void kscmr_addContextualInfoToEvent(KSCrashMonitorAPIList *monitorList, struct K
  * that is not registered.
  *
  * @param monitorList The list holding the monitor.
- * @param api The monitor's API: the table it was added with, or the one kscmr_getMonitor returned.
+ * @param monitorId The monitor's id.
  * @param enabled The state to set.
  */
-void kscmr_setMonitorEnabled(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api, bool enabled);
-
-/**
- * Whether a registered monitor is enabled.
- *
- * @param monitorList The list holding the monitor.
- * @param api The monitor's API: the table it was added with, or the one kscmr_getMonitor returned.
- * @return false for a monitor that is not registered.
- */
-bool kscmr_isMonitorEnabled(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
+void kscmr_setMonitorEnabled(KSCrashMonitorAPIList *monitorList, const char *monitorId, bool enabled);
 
 /**
  * Whether the monitor registered under `monitorId` is enabled.
@@ -223,7 +212,7 @@ bool kscmr_isMonitorEnabled(KSCrashMonitorAPIList *monitorList, const KSCrashMon
  * @param monitorId The monitor's id.
  * @return false when no monitor is registered under that id.
  */
-bool kscmr_isMonitorEnabledById(KSCrashMonitorAPIList *monitorList, const char *monitorId);
+bool kscmr_isMonitorEnabled(KSCrashMonitorAPIList *monitorList, const char *monitorId);
 
 /**
  * Retrieves a monitor from the list by its unique identifier.

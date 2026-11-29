@@ -37,7 +37,7 @@ import KSCrashSwiftCore
 /// The host goes live when the bridge installs; before then `handle` throws `.notInstalled` and
 /// the sidecar accessors return nil.
 public struct MonitorHost<Payload>: Sendable {
-    /// The bridge, which owns the callbacks, the enabled flag, and the api identity. Unowned
+    /// The bridge, which owns the callbacks and the api identity. Unowned
     /// to break the cycle: the bridge owns the monitor that holds this host, and a host lives
     /// exactly as long as its bridge.
     private unowned let bridge: MonitorCore
@@ -45,9 +45,6 @@ public struct MonitorHost<Payload>: Sendable {
     init(bridge: MonitorCore) {
         self.bridge = bridge
     }
-
-    /// Whether the system has the monitor enabled. False until it is registered.
-    public var isEnabled: Bool { bridge.isEnabled }
 
     public enum EventError: Error {
         /// The event was raised before the monitor's bridge joined the pipeline, so there
@@ -63,6 +60,11 @@ public struct MonitorHost<Payload>: Sendable {
         case refused
         /// The pipeline accepted the event but produced no report.
         case notWritten
+        /// The event asked to record every thread of this process, which means suspending
+        /// them while the report is written. A monitor's own code runs during that write, and
+        /// a suspended thread can hold a lock it needs, so such an event is never raised. A
+        /// caller error: record all threads only for a subject other than this process.
+        case suspendsThisProcess
     }
 
     /// A report the pipeline wrote for one handled event.
@@ -123,6 +125,9 @@ public struct MonitorHost<Payload>: Sendable {
         finalize: Bool,
         configure: (UnsafeMutablePointer<KSCrash_MonitorContext>) -> Void
     ) throws -> WrittenReport {
+        if requirements.shouldRecordAllThreads != 0 && !kscexc_isRemoteSubject(requirements) {
+            throw EventError.suspendsThisProcess
+        }
         guard let callbacks = bridge.callbacks else { throw EventError.notInstalled }
         guard let context = callbacks.notify(offendingThread ?? thread_t(MACH_PORT_NULL), requirements) else {
             throw EventError.refused

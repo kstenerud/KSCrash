@@ -505,22 +505,22 @@ bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api)
     return false;
 }
 
-void kscm_setMonitorEnabled(const KSCrashMonitorAPI *api, bool isEnabled)
+void kscm_setMonitorEnabled(const char *monitorId, bool isEnabled)
 {
     init();
-    kscmr_setMonitorEnabled(&g_state.monitors, api, isEnabled);
+    kscmr_setMonitorEnabled(&g_state.monitors, monitorId, isEnabled);
 }
 
-bool kscm_isMonitorEnabledById(const char *monitorId)
+bool kscm_isMonitorEnabled(const char *monitorId)
 {
     init();
-    return kscmr_isMonitorEnabledById(&g_state.monitors, monitorId);
+    return kscmr_isMonitorEnabled(&g_state.monitors, monitorId);
 }
 
-void kscm_removeMonitor(const KSCrashMonitorAPI *api)
+void kscm_removeMonitor(const char *monitorId)
 {
     init();
-    kscmr_removeMonitor(&g_state.monitors, api);
+    kscmr_removeMonitor(&g_state.monitors, monitorId);
 }
 
 const KSCrashMonitorAPI *kscm_getMonitor(const char *monitorId)
@@ -599,7 +599,7 @@ kscm_testcode_saveState(void)
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         const KSCrashMonitorEntry *entry = &g_state.monitors.entries[i];
         saved->enabled[i] =
-            entry->state == KSCrashMonitorEntryLive && kscmr_isMonitorEnabled(&g_state.monitors, &entry->api);
+            entry->state == KSCrashMonitorEntryLive && kscmr_isMonitorEnabled(&g_state.monitors, entry->monitorId);
     }
     // The suite runs against a quiet core: whatever is live stays off until restore.
     kscmr_disableAllMonitors(&g_state.monitors);
@@ -629,12 +629,12 @@ void kscm_testcode_restoreState(struct KSCrashMonitorSavedState *saved)
         const KSCrashMonitorEntry *entry = &g_state.monitors.entries[i];
         const KSCrashMonitorAPI *api = &entry->api;
         if (saved->enabled[i] && entry->state == KSCrashMonitorEntryLive &&
-            !kscmr_isMonitorEnabled(&g_state.monitors, api)) {
+            !kscmr_isMonitorEnabled(&g_state.monitors, entry->monitorId)) {
             // Re-init first: the suite may have re-inited the monitor with its own callbacks.
             if (api->init != NULL) {
                 api->init(&g_exceptionCallbacks, api->context);
             }
-            kscmr_setMonitorEnabled(&g_state.monitors, api, true);
+            kscmr_setMonitorEnabled(&g_state.monitors, entry->monitorId, true);
         }
     }
     free(saved);

@@ -122,11 +122,15 @@ Design decisions, and why:
 - **Configuration is typed data, not a factory closure.** `Monitor(Type.self, configuration)`
   carries the monitor's own `Configuration` associatedtype value and delivers it at
   instantiation, so a monitor's dependencies are all visible in its `init`.
-- **The system owns the enabled state.** The system decides whether a monitor is enabled, so it
-  holds that state; setEnabled reaches the monitor only as the `enabledDidChange` notification,
-  and `host.isEnabled` reads the system's state back. This removes the locked-boolean
-  boilerplate every hand-rolled monitor duplicated, and it is what lets a crash handler know a
-  plugin is enabled without calling it.
+- **The system owns the enabled state, and a running monitor is an enabled one.** The system
+  decides whether a monitor is enabled, so it holds that state; setEnabled reaches the monitor
+  only as the `enabledDidChange` notification, and there is no way to read the state back. A
+  monitor starts its work when enabled and stops it when disabled, so it never needs to ask.
+  The system counts a monitor as enabled only once its enable callback has returned, and stops
+  counting it before its disable callback runs, so a crash handler never runs the hook of a
+  monitor that is half started. A readable state would have to read true during that callback,
+  which is what the order rules out. A monitor whose events arrive from outside its control
+  keeps its own flag if it needs one.
 - **`EventPayload` formalizes the callbackContext pattern.** The Profiler's `BoxedTimeProfile`
   and the corpse monitor's `BoxedSnapshot` were the same idea hand-built twice: per-event data
   boxed through `KSCrash_MonitorContext.callbackContext` to `writeInReportSection`. The host
@@ -144,7 +148,6 @@ notify → fillMonitorContext → field setup → payload boxing → handleWithR
 
 ```swift
 public struct MonitorHost<Payload> {
-    public var isEnabled: Bool { get }
     public func handle(payload: Payload?, requirements: EventRequirements,
                 offendingThread: thread_t? = nil, finalize: Bool = false,
                 configure: (UnsafeMutablePointer<KSCrash_MonitorContext>) -> Void) throws -> WrittenReport
@@ -165,8 +168,13 @@ the writer still opens the section, so the key is present and empty unless a sti
 the corpse monitor's does for snapshot-less captures); the payload-less overload is constrained to `Payload == Void`
 monitors, whose `writeReportSection` still runs. `handle` throws rather than write: `.notInstalled`
 before the bridge joins the pipeline, `.refused` when the pipeline is shutting down or returns the
-shared exit-immediately bail-out context, and `.yielded` when a report was already being written and
-the event declared `yieldsToReportInFlight`. The cases are separate because `.yielded` means the
+shared exit-immediately bail-out context, `.yielded` when a report was already being written and
+the event declared `yieldsToReportInFlight`, and `.suspendsThisProcess` for an event that asks to
+record every thread of this process. That one is refused before the pipeline sees it: recording
+them suspends them for the whole write, the monitor's Swift (its id and flags, `configure`,
+`writeReportSection`) runs inside that write, and a suspended thread can hold a lock that Swift
+needs. Recording all threads stays open to a remote subject, whose threads are suspended in
+their own task. The cases are separate because `.yielded` means the
 event was dropped exactly as it asked to be, and the others mean something went wrong. `configure`
 receives the raw monitor context on purpose: the low-level per-event fields (mach codes,
 provided images, machine context, processName) are genuinely low-level, and wrapping them would
