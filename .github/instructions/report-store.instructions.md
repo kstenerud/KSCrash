@@ -24,7 +24,8 @@ here.
   copy across volumes, which only happens when a rename fails with `EXDEV`, and
   is not worth a second record of take-in activity or a claim held by cleanup.
 - **A recrash's `.old` file is not swept.** `kscrashreport_writeRecrashReport`
-  renames the interrupted report to `<report>.old` and removes it once the
+  renames the interrupted report, `.old` in place of its `.json` (so not a
+  report name plus a suffix, as the swept files are), and removes it once the
   recrash report is written, so one is left only when the process dies a third
   time inside that write. That is rarer than the stray `.incoming` above, costs
   the same single file that nothing lists, and is written by the crash handler,
