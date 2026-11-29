@@ -60,6 +60,8 @@ public protocol CrashMonitor: AnyObject {
     func enabledDidChange(_ isEnabled: Bool)      // default no-op
     func monitorsDidEnable()                      // default no-op (notifyPostMonitorsEnabled)
     func systemDidEnable()                        // default no-op (notifyPostSystemEnable; never fires in extension mode)
+
+    var unsafeCallbacks: UnsafeMonitorCallbacks { get }   // default none; read once, at creation
 }
 
 public protocol ReportSectionWriting: CrashMonitor {
@@ -97,16 +99,20 @@ under Swift names: `KSCrashMonitorFlag` is a `CF_OPTIONS` (so it lands as an opt
 and `.nonFatal` added as presets in an extension. There are no Swift-side copies of them; a
 conformer that names one imports `KSCrashRecordingCore`.
 
-Not exposed yet, deliberately: `addContextualInfoToEvent` (the wrapper no-ops it).
+**Inside a crash handler no monitor's Swift runs.** A crash handler cannot touch the Swift
+runtime, so the system never calls a plugin there to learn anything about it: its id, flags and
+kind are read once when it is added, and its enabled state is the system's own. The one way a
+monitor takes part in a crash is `unsafeCallbacks.willHandleEvent`, a C function called for every
+event while the monitor is enabled, inside the crash handler when the event has one. A monitor
+that sets none has no hook at all.
 
 The monitor is created in `init`, before any registration; an event raised from inside
 `init(host:configuration:)` is written without the monitor's report section (the bridge isn't
 registered with the pipeline until installation, so `host.handle` throws `.notInstalled` there).
 
 **Threading**: callbacks arrive on whatever thread the pipeline uses. The bridge's own state
-(callbacks, enabled flag) is lock-guarded (the enabled flag lock-free on the read side, see the
-bridge section below), but a monitor owns its internal thread safety, exactly as hand-rolled
-monitors did.
+(its callbacks) is lock-guarded, and the enabled state is the system's, but a monitor owns its
+internal thread safety, exactly as hand-rolled monitors did.
 
 Design decisions, and why:
 
@@ -116,9 +122,11 @@ Design decisions, and why:
 - **Configuration is typed data, not a factory closure.** `Monitor(Type.self, configuration)`
   carries the monitor's own `Configuration` associatedtype value and delivers it at
   instantiation, so a monitor's dependencies are all visible in its `init`.
-- **The bridge owns the enabled flag.** C-side setEnabled/isEnabled never reach the monitor as
-  state, only as the `enabledDidChange` notification; `host.isEnabled` reads it back. This
-  removes the locked-boolean boilerplate every hand-rolled monitor duplicated.
+- **The system owns the enabled state.** The system decides whether a monitor is enabled, so it
+  holds that state; setEnabled reaches the monitor only as the `enabledDidChange` notification,
+  and `host.isEnabled` reads the system's state back. This removes the locked-boolean
+  boilerplate every hand-rolled monitor duplicated, and it is what lets a crash handler know a
+  plugin is enabled without calling it.
 - **`EventPayload` formalizes the callbackContext pattern.** The Profiler's `BoxedTimeProfile`
   and the corpse monitor's `BoxedSnapshot` were the same idea hand-built twice: per-event data
   boxed through `KSCrash_MonitorContext.callbackContext` to `writeInReportSection`. The host
@@ -181,9 +189,8 @@ the port.
 
 `MonitorCore` (public, the implementation base) is an NSObject conforming to
 `KSCrashMonitorPlugin` (so `config.plugins` and the C registration path are unchanged); it holds
-the api table, the lock-guarded callbacks, the enabled flag (an `AtomicFlag` over the C11 cell
-in `KSAtomicFlag.h`, so crash-time readers never take the bridge lock), and type-erased hook
-closures. `Monitor<M>: MonitorCore` (public, final) fills those hooks with closures that
+the api table, the lock-guarded callbacks, and type-erased hook closures. The system calls a
+plugin's setEnabled only when its state changes, so the bridge forwards each call as is. `Monitor<M>: MonitorCore` (public, final) fills those hooks with closures that
 may capture `M` where `@convention(c)` trampolines cannot; the trampolines themselves are literal
 non-capturing closures that recover the (non-generic) base from the api context pointer.
 
@@ -198,7 +205,7 @@ a non-nil monitor for the object's whole observable lifetime. `isInstalled` (`ca
 lock-guarded) is the separate question of whether the bridge has connected to the pipeline yet;
 `host.handle` throws `.notInstalled` and the sidecar accessors return nil before then.
 
-Ids are unique per process, enforced in C by `kscmr_addMonitor`, which refuses an id already
+Ids are unique per process, enforced in C by `kscmr_addPluginMonitor`, which refuses an id already
 registered (and asserts in debug) for every plugin language, not just Swift. Ids route report
 sections, sidecar directories and stitching, so a duplicate would misroute one monitor's data
 into another's.

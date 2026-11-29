@@ -42,9 +42,9 @@ import os.log
 @available(watchOS, unavailable)
 extension MetricKitMonitor {
 
-    /// Called only when the bridge's enabled flag actually changes (see `Monitor<M>`), so a
-    /// repeated enable or disable never reaches here. Enabling and disabling concurrently is not
-    /// supported: the calls can then arrive in the opposite order to the flag.
+    /// Called only when the system's enabled state for the monitor actually changes, so a repeated
+    /// enable or disable never reaches here. Enabling and disabling concurrently is not supported:
+    /// the calls can then arrive in the opposite order to the state.
     public func enabledDidChange(_ isEnabled: Bool) {
         #if KSCRASH_HAS_METRICKIT_LEGACY
             // Exactly one API per process: the 27 `MetricManager` streams where the OS and the

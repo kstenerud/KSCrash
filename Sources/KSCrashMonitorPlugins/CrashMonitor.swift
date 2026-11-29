@@ -35,8 +35,8 @@ import KSCrashRecordingCore
 /// Writing report data is not: conform to `ReportSectionWriting` or `ReportStitching` to take
 /// part in it.
 ///
-/// Plugin monitors run in a healthy process (MetricKit, Profiler, corpse reporting), never
-/// inside a crash handler.
+/// A monitor's Swift code never runs inside a crash handler; it takes part in a crash only through
+/// `unsafeCallbacks`.
 public protocol CrashMonitor: AnyObject {
     /// Typed per-event payload, carried from `host.handle(payload:)` to
     /// `ReportSectionWriting.writeReportSection(payload:)`. `Void` for monitors that don't
@@ -61,8 +61,8 @@ public protocol CrashMonitor: AnyObject {
     /// `init` is written without this monitor's report section.
     init(host: MonitorHost<EventPayload>, configuration: Configuration)
 
-    /// The enabled state changed. The flag itself lives on the bridge, readable through
-    /// `host.isEnabled`.
+    /// The system enabled or disabled the monitor. The state itself is the system's, readable
+    /// through `host.isEnabled`.
     func enabledDidChange(_ isEnabled: Bool)
 
     /// After all monitors are enabled, before RunContext init (notifyPostMonitorsEnabled).
@@ -71,6 +71,10 @@ public protocol CrashMonitor: AnyObject {
     /// After RunContext is initialized (notifyPostSystemEnable). Never fires in an
     /// extension-reporting install, where RunContext does not initialize.
     func systemDidEnable()
+
+    /// What this monitor does inside a crash handler while it is enabled. Fixed for the
+    /// monitor's lifetime: read once, when it is created. Defaults to nothing.
+    var unsafeCallbacks: UnsafeMonitorCallbacks { get }
 }
 
 extension CrashMonitor {
@@ -79,6 +83,24 @@ extension CrashMonitor {
     public func enabledDidChange(_ isEnabled: Bool) {}
     public func monitorsDidEnable() {}
     public func systemDidEnable() {}
+    public var unsafeCallbacks: UnsafeMonitorCallbacks { UnsafeMonitorCallbacks() }
+}
+
+/// Runs inside the crash handler: other threads may be suspended and the process may be about to
+/// die. Each callback must be a C function. Nothing here may allocate, lock, or touch the Swift or
+/// Objective-C runtimes, and a Swift closure passed as `@convention(c)` is still Swift.
+public struct UnsafeMonitorCallbacks: Sendable {
+    /// Called for each event while the monitor is enabled, before the event is handled: the moment
+    /// to bring the monitor's own data up to date, or to fill in the event's context. The second
+    /// argument carries nothing for the callback.
+    public typealias WillHandleEvent =
+        @convention(c) (UnsafeMutablePointer<KSCrash_MonitorContext>?, UnsafeMutableRawPointer?) -> Void
+
+    public var willHandleEvent: WillHandleEvent?
+
+    public init(willHandleEvent: WillHandleEvent? = nil) {
+        self.willHandleEvent = willHandleEvent
+    }
 }
 
 /// A monitor that writes a section into the crash report as the report is written.

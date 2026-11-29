@@ -46,7 +46,7 @@ public struct MonitorHost<Payload>: Sendable {
         self.bridge = bridge
     }
 
-    /// The monitor's enabled state, owned by the bridge.
+    /// Whether the system has the monitor enabled. False until it is registered.
     public var isEnabled: Bool { bridge.isEnabled }
 
     public enum EventError: Error {
