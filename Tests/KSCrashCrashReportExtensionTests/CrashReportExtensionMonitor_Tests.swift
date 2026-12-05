@@ -29,6 +29,7 @@ import Foundation
 import KSCrashMonitorPlugins
 import KSCrashRecording
 import KSCrashReportModel
+import KSCrashTestTools
 import XCTest
 
 @testable import KSCrash
@@ -73,8 +74,8 @@ final class CrashReportExtensionMonitor_Tests: XCTestCase {
             // Another suite installed first; the pipeline and a store both exist. Attach the
             // bridge to the live registry (its init reran with the real callbacks) and read
             // back from that install's report area.
-            guard kscm_addPluginMonitor(CorpseReporting.bridge.api) else { return false }
-            kscm_setMonitorEnabled(CrashReportExtensionMonitor.id, true)
+            guard monitortest_addPlugin(CorpseReporting.bridge.api) else { return false }
+            monitortest_setEnabled(CrashReportExtensionMonitor.id, true)
             guard let runs = kscrash_getRunSummariesPath() else { return false }
             reportsDirectory = URL(fileURLWithPath: String(cString: runs))
                 .deletingLastPathComponent().appendingPathComponent("Reports")

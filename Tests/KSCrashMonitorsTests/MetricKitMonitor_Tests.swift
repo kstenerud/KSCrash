@@ -29,6 +29,7 @@ import KSCrashMonitorPlugins
 import KSCrashRecording
 import KSCrashRecordingCore
 import KSCrashReportModel
+import KSCrashTestTools
 import XCTest
 
 @testable import KSCrashCrashReportExtension
@@ -149,8 +150,8 @@ import XCTest
             // The bridge's `init` callback already ran once above with an empty callbacks
             // table; adding it to the live registry re-runs `init`, this time with the real
             // exception-handling callbacks the install brought up (see kscm_addPluginMonitor).
-            kscm_addPluginMonitor(bridge.api)
-            kscm_setMonitorEnabled(MetricKitMonitor.id, true)
+            monitortest_addPlugin(bridge.api)
+            monitortest_setEnabled(MetricKitMonitor.id, true)
             return reports
         }()
 

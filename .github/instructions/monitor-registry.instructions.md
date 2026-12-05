@@ -58,8 +58,8 @@ them. When a decision changes or a new one is made, it is recorded here.
   machinery), and heap entries that are never freed.
 - **The id is the monitor.** The id already routes report sections, sidecar
   directories and stitching, and entries hold everything else by value, so after
-  the add every call names a monitor by its id: `kscm_setMonitorEnabled`,
-  `kscm_isMonitorEnabled`, `kscm_removeMonitor` and `kscm_getMonitor`. Only the
+  the add every call names a monitor by its id: `kscm_isMonitorEnabled`,
+  `kscm_getMonitor`, and the test seams that remove or enable one. Only the
   adds take a table, because the table is what gets copied in. A monitor without
   a real id (NULL, empty, or the unset placeholder) cannot be added, and any add
   under an id already registered is refused and asserts in debug, including the
@@ -83,9 +83,12 @@ them. When a decision changes or a new one is made, it is recorded here.
   disabled the monitor the winner shared, and the wait deadlocked an add made from
   a disable callback).
 - **A plugin's teardown overlapping a hook in flight, and a queued UI enable
-  landing after a disable, are left to #1042.** Both need a monitor enabled or
-  disabled after install, which
-  [#1042](https://github.com/kstenerud/KSCrash/issues/1042) makes test-only.
+  landing after a disable, cannot happen in an app.** Both need a monitor
+  enabled or disabled after install, and the monitors are fixed once enabled
+  (see "The monitors are fixed for the run once they are enabled"). A failed
+  install's cleanup is not a way in either: no install step can fail once the
+  monitors are running, and cleanup and enabling run on the installing thread,
+  in order.
 - **A failed install is final, and uninstalls what it registered.** What fails
   an install is the configuration or the device (a path too long, a directory
   that cannot be created, a store that will not start, a refused plugin), and
@@ -93,9 +96,9 @@ them. When a decision changes or a new one is made, it is recorded here.
   answers every later call, of either install kind, with it, instead of
   spending the app's launch time failing again. Validation in Swift refuses a
   configuration before anything is touched and is not an install, so it stays
-  repeatable. The cleanup is an uninstall (`uninstallMonitors`): every built-in
-  and plugin the attempt registered is disabled and removed, so nothing keeps
-  running and no entry points at a plugin object its caller releases. Rejected:
+  repeatable. The cleanup is one call, `kscm_removeAllMonitors`: every built-in
+  and plugin the attempt registered is removed, so no entry points at a plugin
+  object its caller releases. Rejected:
   a retry path, which needed the previous attempt's strings freed and built-ins
   re-added without tripping the duplicate-id refusal, and which nothing used.
 - **The install's error carries what the failing step knew.** A step that fails
@@ -118,12 +121,51 @@ them. When a decision changes or a new one is made, it is recorded here.
   string. The two codes no install returned (`CouldNotInitializeMemory`,
   `CouldNotSetLogFilename`) are gone. Rejected: an out-parameter on the install
   calls, whose strings the caller would have to own, when the failure already
-  lives for the process. Still to come with the monitor-base refactor: which
-  monitor did not start, once enabling returns that.
-- **Removal is a test seam.** The install fixes the monitors for the whole run
-  (#1042), so an entry is written once and never changes in an app. An entry that
-  `kscm_removeMonitor` frees can be reused while a reader is looking at it, which
-  only tests can do.
+  lives for the process. Which monitor did not start is not part of this error:
+  a monitor that fails to start stays off and the install goes on.
+- **The monitors are fixed for the run once they are enabled**
+  ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)). The install adds
+  its monitors and enables them, once. The list carries an `isFixed` flag, set
+  when the enable pass starts, before the first monitor is told, so an add made
+  from a monitor's own enable callback cannot land in an entry the pass has
+  already gone by. From then on an add is refused and a second pass is refused,
+  each logged and asserted in debug, as an overlapping change is. So in an app
+  an entry is written once and never changes. The adds stay in the header,
+  because the install is in another module; that is why the rule is checked at
+  run time and not only by what the header offers.
+- **Removing one monitor, enabling one, and disabling all are test seams.**
+  Nothing in the library does any of them after install. They are
+  `kscm_testcode_removeMonitor`, `kscm_testcode_setMonitorEnabled` and
+  `kscm_testcode_disableAllMonitors`, in no header, with
+  `kscm_testcode_addPluginMonitor` beside them for a suite that adds its monitor
+  to a process another suite installed. Tests reach them through
+  `MonitorTestControl.h` in `KSCrashTestTools` (`monitortest_*`), a test-only
+  target: Swift tests cannot declare a C function themselves, and one wrapper
+  keeps the declarations in one place. An entry a removal frees can be reused
+  while a reader is looking at it, which only a test can cause.
+- **A failed install takes its monitors back with one call, which is refused
+  while any monitor is running.** `kscm_removeAllMonitors` is the only removal
+  the library makes. An install fails before the enable pass (a refused plugin,
+  a path), so nothing is running then. The one failure after it is the pass
+  itself starting no monitor that counts, and that pass stops whatever it did
+  start (the plugins), so it too leaves nothing running. Monitors that are
+  running stay for the run, so the call cannot be used to take a working
+  install apart. With it the install keeps no list of its own plugins
+  (`g_plugins` is gone): the registry holds a copy of each table. Rejected: a
+  cleanup call that works at any time and reopens the set, which would have put
+  a stronger call in the header than the three it replaced.
+- **A monitor that fails to start does not fail the install.** It stays off and
+  the install goes on, as a debugger-unsafe monitor does under a debugger. Only
+  a pass that starts none of the monitors that count fails it.
+- **Two paths still turn monitors off mid-run, both inside a handler.** A fatal
+  event, and the bail-out when more threads crash at once than there are
+  handler slots, each disable the async-safe built-ins (Signal, MachException)
+  through `kscmr_disableAsyncSafeMonitors`, so the original handlers are back
+  in place. After the bail-out the process may keep running without them.
+- **A monitor's table is not a way to control it.** A plugin's table is public
+  (`MonitorPlugin.api`), so code can call its `setEnabled` slot directly. That
+  stops the monitor's work while the system still counts it enabled. The fixed
+  set does not cover it and does not try to.
 - **The system owns a plugin's enabled state.** The system decides whether a
   monitor runs, so it holds that state: the enable pass and
   `kscm_setMonitorEnabled` set it, and a plugin's `setEnabled` is only a
@@ -158,9 +200,6 @@ them. When a decision changes or a new one is made, it is recorded here.
 - **"Plugins do not count toward a working install" stays on the flag.** The
   enable pass still leaves out monitors declaring `KSCrashMonitorFlagPlugin`,
   read from the stored flags, so that behaviour did not change with the kind.
-- **The profiler's self-registration is a workaround.** `ProfileMonitor.shared`
-  adds and enables itself only because that is its one way into report writing.
-  If report writing opens up some other way, the self-registration goes.
 
 ## Decided for later
 
@@ -170,10 +209,6 @@ them. When a decision changes or a new one is made, it is recorded here.
   (`kscm_system_refreshFreeStorageAtEvent`), handed over as
   `unsafeCallbacks.willHandleEvent`. BootMonitor records the boot time in
   `monitorsDidEnable`.
-- **The monitors are fixed at install** ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)):
-  adding, removing, enabling and disabling a monitor after install become test
-  seams. The profiler, the one thing that registers after install, stops being
-  a monitor (below).
 - **Writing a report is its own capability of KSCrash, separate from
   monitors.** A monitor is a detector: chosen at install, fixed for the run,
   hooked into the process. Writing a report needs no monitor and no

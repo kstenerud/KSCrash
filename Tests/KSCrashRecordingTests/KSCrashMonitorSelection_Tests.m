@@ -32,6 +32,7 @@
 #import "KSCrashMonitor.h"
 #import "KSCrashMonitorAPI.h"
 #import "KSCrashMonitorType.h"
+#import "MonitorTestControl.h"
 
 extern void kscm_testcode_resetState(void);
 struct KSCrashMonitorSavedState;
@@ -41,11 +42,8 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 extern void kscrash_testcode_setMonitors(KSCrashMonitorType monitorTypes);
 extern bool kscrash_testcode_setPluginMonitors(KSCrashMonitorAPI *apis, int count);
 extern void kscmr_testcode_setMisuseAsserts(bool asserts);
-extern void kscrash_testcode_uninstallPluginMonitors(void);
-extern void *kscrash_testcode_savePluginMonitors(void);
 extern KSCrashInstallErrorCode kscrash_testcode_exchangeInstallState(bool installed, KSCrashInstallErrorCode failure,
                                                                      bool *wasInstalled);
-extern void kscrash_testcode_restorePluginMonitors(void *saved);
 
 static const char *pluginMonitorId(__unused void *context) { return "TestPlugin"; }
 static KSCrashMonitorFlag pluginMonitorFlags(__unused void *context) { return KSCrashMonitorFlagPlugin; }
@@ -244,11 +242,11 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     kscrash_testcode_exchangeInstallState(false, KSCrashInstallErrorNone, &ignored);
 }
 
-- (void)testClearingPluginMonitorsUnregistersAndDisablesThem
+- (void)testAFailedInstallLeavesNoMonitorRegistered
 {
-    // A failed install releases the plugin objects the registry's context
-    // pointers refer to, so the entries must not outlive the install attempt.
-    void *savedPlugins = kscrash_testcode_savePluginMonitors();
+    // A failed install releases the plugin objects the registry's context pointers refer to,
+    // so no entry may outlive the install attempt, and the built-ins go with them.
+    kscrash_testcode_setMonitors(KSCrashMonitorTypeNone);
     KSCrashMonitorAPI api = { 0 };
     kscma_initAPI(&api);
     api.monitorId = pluginMonitorId;
@@ -257,47 +255,42 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     api.isEnabled = pluginIsEnabled;
     XCTAssertTrue(kscrash_testcode_setPluginMonitors(&api, 1));
     XCTAssertNotEqual(kscm_getMonitor("TestPlugin"), NULL);
-    kscm_setMonitorEnabled("TestPlugin", true);
-    XCTAssertTrue(g_pluginEnabled);
+    XCTAssertNotEqual(kscm_getMonitor("UserReported"), NULL);
 
-    kscrash_testcode_uninstallPluginMonitors();
+    kscm_removeAllMonitors();
 
     XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
-    // enableMonitors has already switched the plugins on by the time install
-    // can fail, so removal has to turn them back off.
+    XCTAssertEqual(kscm_getMonitor("UserReported"), NULL);
     XCTAssertFalse(g_pluginEnabled);
-    kscrash_testcode_restorePluginMonitors(savedPlugins);
 }
 
 - (void)testARefusedPluginFailsTheInstallInsteadOfSilentlyDroppingIt
 {
-    // Something registered ahead of the install already owns the id (a monitor that
-    // self-registers on first use, say). The registry refuses the plugin, and the install
-    // must report that rather than succeed without the coverage it was configured with.
-    // The refusal asserts in debug builds; the seam turns that off for this one test.
-    void *savedPlugins = kscrash_testcode_savePluginMonitors();
-    KSCrashMonitorAPI earlier = { 0 };
-    kscma_initAPI(&earlier);
-    earlier.monitorId = pluginMonitorId;
-    earlier.monitorFlags = pluginMonitorFlags;
-    earlier.setEnabled = pluginSetEnabled;
-    earlier.isEnabled = pluginIsEnabled;
-    XCTAssertTrue(kscm_addPluginMonitor(&earlier));
+    // Two plugins of one configuration under the same id. The registry takes the first and
+    // refuses the second, and the install must report that rather than succeed without the
+    // coverage it was configured with. The refusal asserts in debug builds; the seam turns
+    // that off for this one test.
+    KSCrashMonitorAPI apis[2];
+    for (size_t i = 0; i < sizeof(apis) / sizeof(apis[0]); i++) {
+        memset(&apis[i], 0, sizeof(apis[i]));
+        kscma_initAPI(&apis[i]);
+        apis[i].monitorId = pluginMonitorId;
+        apis[i].monitorFlags = pluginMonitorFlags;
+        apis[i].setEnabled = pluginSetEnabled;
+        apis[i].isEnabled = pluginIsEnabled;
+    }
+    // A context of its own is what makes the second a different monitor from the first.
+    static char secondContext;
+    apis[1].context = &secondContext;
 
-    // A different monitor under the same id: its own context is what makes it different.
-    static char pluginContext;
-    KSCrashMonitorAPI plugin = earlier;
-    plugin.context = &pluginContext;
     kscmr_testcode_setMisuseAsserts(false);
-    bool installed = kscrash_testcode_setPluginMonitors(&plugin, 1);
+    bool installed = kscrash_testcode_setPluginMonitors(apis, 2);
     kscmr_testcode_setMisuseAsserts(true);
     XCTAssertFalse(installed);
-    // The earlier registration is untouched and nothing of the plugin's stayed behind.
-    const KSCrashMonitorAPI *registered = kscm_getMonitor("TestPlugin");
-    XCTAssertTrue(registered != NULL && registered->context == earlier.context);
 
-    kscm_removeMonitor(earlier.monitorId(earlier.context));
-    kscrash_testcode_restorePluginMonitors(savedPlugins);
+    // The install that failed then takes out what it did register.
+    kscm_removeAllMonitors();
+    XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
 }
 
 @end
