@@ -113,7 +113,7 @@ public final class MetricKitRunIdHandler: Sendable {
         // the iOS 27 memory stream can decode diagnostics from the same dead run concurrently,
         // and one removing the sidecar between the other's cache miss and file read would
         // silently cost that report its run ID. Decodes are rare and the file is tiny, so the
-        // I/O under the lock is fine (writeSkeletonReport makes the same tradeoff).
+        // I/O under the lock is fine.
         decodedRunIds.withLock { cache in
             for thread in callStackData.threads {
                 guard let backtrace = thread.backtrace else { continue }

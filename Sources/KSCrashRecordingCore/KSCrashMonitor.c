@@ -225,6 +225,8 @@ static KSCrash_MonitorContext *getNextMonitorContext(KSCrash_ExceptionHandlingRe
         ksid_generate(ctx->eventID);
         ctx->isHeapAllocated = true;
     }
+    // Every event writes to its own file unless its source points it elsewhere.
+    ctx->reportDestination = kscrd_fileDestination(&ctx->reportFile);
 
     return ctx;
 }

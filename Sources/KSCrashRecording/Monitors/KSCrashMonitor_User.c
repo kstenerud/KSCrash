@@ -95,6 +95,41 @@ exit_immediately:
     KS_THWART_TAIL_CALL_OPTIMISATION
 }
 
+KSCrashReportOutcome kscm_user_reportSnapshot(const char *writerID, const char *errorType,
+                                              KSCrashReportOmission omitting, KSCrashReportCompletion complete,
+                                              void *context)
+{
+    if (!g_isEnabled) {
+        return KSCrashReportOutcomeNotInstalled;
+    }
+
+    // No offending thread: the report is about the process, not about what this thread was doing.
+    KSCrash_MonitorContext *ctx = g_callbacks.notify(
+        (thread_t)MACH_PORT_NULL, (KSCrash_ExceptionHandlingRequirements) { .asyncSafety = false,
+                                                                            .isFatal = false,
+                                                                            .isCleanExit = false,
+                                                                            .shouldRecordAllThreads = false,
+                                                                            .shouldWriteReport = true });
+    if (ctx == NULL || ctx->requirements.shouldExitImmediately) {
+        return KSCrashReportOutcomeRefused;
+    }
+
+    kscm_fillMonitorContext(ctx, kscm_user_getAPI());
+    // The report is the caller's, so it carries the caller's id and type. With an id that is
+    // not this monitor's, the report writer adds no user-reported section either.
+    ctx->monitorId = writerID;
+    ctx->errorTypeOverride = errorType;
+    ctx->omitBinaryImages = (omitting & KSCrashReportOmissionBinaryImages) != 0;
+    // Built in memory, so the caller completes it before it reaches the disk.
+    ctx->reportDestination = kscrd_memoryDestination(&ctx->reportMemory);
+    ctx->completeReport = complete;
+    ctx->completeReportContext = context;
+
+    KSCrash_ReportResult result = { 0 };
+    g_callbacks.handleWithResult(ctx, &result, true);
+    return result.reportId[0] != '\0' ? KSCrashReportOutcomeStored : KSCrashReportOutcomeNotStored;
+}
+
 static const char *monitorId(__unused void *context) { return "UserReported"; }
 
 static void setEnabled(bool isEnabled, __unused void *context) { g_isEnabled = isEnabled; }

@@ -82,11 +82,6 @@ public final class MetricKitMonitor: NSObject, CrashMonitor, Sendable {
 
     let lock = UnfairLock(MonitorState())
 
-    /// Serializes skeleton-report production. The shared exception-handling state in
-    /// KSCrashMonitor.c (`notify`/`handle`) is not safe to enter concurrently, and MetricKit
-    /// promises nothing about the threads its deliveries arrive on.
-    let skeletonLock = UnfairLock()
-
     let host: MonitorHost<Void>
     let configuration: Configuration
 

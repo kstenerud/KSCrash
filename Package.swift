@@ -480,10 +480,11 @@ let package = Package(
         .target(
             name: Targets.profiler,
             dependencies: [
+                .target(name: Targets.kscrash),
                 .target(name: Targets.recordingCore),
                 .target(name: Targets.recording),
+                .target(name: Targets.report),
                 .target(name: Targets.swiftCore),
-                .target(name: Targets.monitorPlugins),
             ],
             resources: [
                 .copy("Resources/PrivacyInfo.xcprivacy")
@@ -492,7 +493,9 @@ let package = Package(
         .testTarget(
             name: Targets.profiler.tests,
             dependencies: [
-                .target(name: Targets.profiler)
+                .target(name: Targets.profiler),
+                .target(name: Targets.kscrash),
+                .target(name: Targets.report),
             ]
         ),
 
@@ -541,6 +544,7 @@ let package = Package(
         .target(
             name: Targets.monitors,
             dependencies: [
+                .target(name: Targets.kscrash),
                 .target(name: Targets.recordingCore),
                 .target(name: Targets.recording),
                 .target(name: Targets.report),
@@ -582,6 +586,7 @@ let package = Package(
                 .target(name: Targets.monitorPlugins),
                 .target(name: Targets.diskMonitor),
                 .target(name: Targets.bootMonitor),
+                .target(name: Targets.profiler),
             ]
         ),
     ],

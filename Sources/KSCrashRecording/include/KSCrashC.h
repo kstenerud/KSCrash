@@ -30,6 +30,7 @@
 #ifndef HDR_KSCrashC_h
 #define HDR_KSCrashC_h
 
+#include <CoreFoundation/CFBase.h>
 #include <stdbool.h>
 
 #ifdef __OBJC__
@@ -135,6 +136,78 @@ void kscrash_reportUserException(const char *name, const char *reason, const cha
  */
 bool kscrash_addUserReport(const char *report, int reportLength, char *reportIDOut);
 
+/** Outcome of kscrash_reportSnapshot and kscrash_reportIdentity. */
+typedef enum {
+    /** The completed report is in the store. */
+    KSCrashReportOutcomeStored = 0,
+
+    /** KSCrash is not installed, or is installed in a mode that captures nothing of its own. */
+    KSCrashReportOutcomeNotInstalled,
+
+    /** The writer's id or the error type is empty, the id is a built-in monitor's, or there is
+     *  no completion. */
+    KSCrashReportOutcomeInvalidArgument,
+
+    /** The report pipeline refused the event, as it does while a fatal crash is being handled. */
+    KSCrashReportOutcomeRefused,
+
+    /** No report was stored: it could not be built, the completion stored nothing, or the
+     *  store did not take it. */
+    KSCrashReportOutcomeNotStored,
+} KSCrashReportOutcome;
+
+/** Parts of a snapshot of this process that a report's writer asks KSCrash not to capture. */
+typedef CF_OPTIONS(unsigned int, KSCrashReportOmission) {
+    /** Nothing is left out. */
+    KSCrashReportOmissionNone = 0,
+
+    /** The list of binary images loaded in this process. For a report whose own data already
+     *  identifies every image it refers to. */
+    KSCrashReportOmissionBinaryImages = 1 << 0,
+} CF_SWIFT_NAME(ReportOmissions);
+
+/** Write a report about this process that its caller completes.
+ *
+ * Runs the report pipeline for this process, as a non-fatal event that suspends nothing:
+ * KSCrash builds the report, `complete` finishes it inside that event's handler pass, and the
+ * report is stored, announced and finalized as any report of the pipeline is. Never ends the
+ * process, and not async-signal-safe.
+ *
+ * @param writerID Who is writing the report (`report.monitor_id`).
+ *
+ * @param errorType The report's error type (`crash.error.type`).
+ *
+ * @param omitting Parts of the snapshot to leave out. They are never captured, so `complete`
+ *                 does not receive them.
+ *
+ * @param complete Finishes the report. Called at most once, before this function returns.
+ *
+ * @param context Handed to `complete` unchanged.
+ *
+ * @return The outcome (see KSCrashReportOutcome).
+ */
+KSCrashReportOutcome kscrash_reportSnapshot(const char *writerID, const char *errorType, KSCrashReportOmission omitting,
+                                            KSCrashReportCompletion complete, void *context);
+
+/** Add a report to the store that its caller completes.
+ *
+ * Captures nothing of this process and raises no event: KSCrash builds a report that holds
+ * only its identity, `complete` finishes it, and the result is added to the store and nothing
+ * more. Never ends the process, and not async-signal-safe.
+ *
+ * @param writerID Who is writing the report (`report.monitor_id`).
+ *
+ * @param errorType The report's error type (`crash.error.type`).
+ *
+ * @param complete Finishes the report. Called at most once, before this function returns.
+ *
+ * @param context Handed to `complete` unchanged.
+ *
+ * @return The outcome (see KSCrashReportOutcome).
+ */
+KSCrashReportOutcome kscrash_reportIdentity(const char *writerID, const char *errorType,
+                                            KSCrashReportCompletion complete, void *context);
+
 /** The installed store's configuration (resolved paths and caps); NULL
  * fields before install. The pointer stays valid for the process.
  */
@@ -144,7 +217,7 @@ const KSCrashReportStoreCConfiguration *kscrash_getReportStoreConfiguration(void
 bool kscrash_isInstalled(void);
 
 /** Whether this id belongs to one of the framework's built-in monitors, or is
- * otherwise reserved by the report writer (the typed profile section).
+ * otherwise reserved (the id the profiler writes its reports under).
  * A plugin must not use such an id: the id routes report sections,
  * sidecar directories and stitch callbacks.
  */

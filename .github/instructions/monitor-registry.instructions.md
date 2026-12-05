@@ -1,5 +1,5 @@
 ---
-applyTo: "Sources/KSCrashRecording/KSCrashC.c,Sources/KSCrashRecordingCore/KSCrashMonitorRegistry.c,Sources/KSCrashRecordingCore/include/KSCrashMonitorRegistry.h,Sources/KSCrashRecordingCore/KSCrashMonitor.c,Sources/KSCrashRecordingCore/include/KSCrashMonitor.h,Sources/KSCrashRecordingCore/include/KSCrashMonitorAPI.h,Sources/KSCrashMonitorPlugins/**,Sources/KSCrashRecording/KSCrashReportStoreC.m,Tests/KSCrashRecordingCoreTests/KSCrashMonitorRegistry_Tests.m,Tests/KSCrashMonitorPluginsTests/**"
+applyTo: "Sources/KSCrashRecording/KSCrashC.c,Sources/KSCrashRecordingCore/KSCrashMonitorRegistry.c,Sources/KSCrashRecordingCore/include/KSCrashMonitorRegistry.h,Sources/KSCrashRecordingCore/KSCrashMonitor.c,Sources/KSCrashRecordingCore/include/KSCrashMonitor.h,Sources/KSCrashRecordingCore/include/KSCrashMonitorAPI.h,Sources/KSCrashMonitorPlugins/**,Sources/KSCrashRecording/KSCrashReportStoreC.m,Sources/KSCrashProfiler/**,Tests/KSCrashRecordingCoreTests/KSCrashMonitorRegistry_Tests.m,Tests/KSCrashMonitorPluginsTests/**"
 ---
 
 # Monitor registry decisions
@@ -150,7 +150,141 @@ them. When a decision changes or a new one is made, it is recorded here.
   `monitorsDidEnable`.
 - **The monitors are fixed at install** ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)):
   adding, removing, enabling and disabling a monitor after install become test
-  seams, and the profiler registers at install like every other monitor.
+  seams. The profiler, the one thing that registers after install, stops being
+  a monitor (below).
+- **Writing a report is its own capability of KSCrash, separate from
+  monitors.** A monitor is a detector: chosen at install, fixed for the run,
+  hooked into the process. Writing a report needs no monitor and no
+  registration: any code (the app, an SDK built on KSCrash, the profiler,
+  MetricKit) can write one at any time after install. KSCrash supplies what
+  every report shares (its identity, its run, system and process state, the
+  app's metadata, the session, stitching, storage and sending); the writer
+  supplies only its own part, through the report model. The call is on
+  `KSCrash`, Swift only and public. `KSCrashMonitorPlugins` is for monitor
+  plugins and holds none of it; a module that writes reports depends on
+  `KSCrash`. The profiler and MetricKit use the public call, with no side door:
+  if it is not enough for them it is not enough for anyone. A report has a
+  lifecycle and the surface grows into it: first write one now, then start a
+  report, keep it staged while its data collects, and finish or cancel it
+  ([#924](https://github.com/kstenerud/KSCrash/issues/924),
+  [#1068](https://github.com/kstenerud/KSCrash/issues/1068)); the one-shot write
+  is the simplest case of that surface, not a separate one. Writing a report
+  never ends the process: the call has no terminate option, so it never
+  collects something and then kills the app, and a report that ends the process
+  stays with `reportException`. What the report describes is separate from
+  that: it may describe a fatal event (a MetricKit crash diagnostic is the
+  death of an earlier run), and the writer says so in the model. Not built:
+  setting
+  `monitor_data` through the model, which is read-only today and which a writer
+  outside the repo will need; in-repo writers add typed fields to the model.
+- **The call is `KSCrash.shared.report(...)`.** "Report" names the act, where
+  "write" named the mechanism and stops fitting once a report can be started
+  and finished later. It sits beside `reportException`, the same act for one
+  kind of event, which is meant to become an overload of it. The caller passes
+  the report's error type and the writer's id (`ReportWriterID`, a type of its
+  own that lands in `report.monitor_id`), so neither can be left out, then
+  completes the report in a closure that receives it as the model:
+  `report(_ type:, id:, capturing:, complete:)`, returning the report's id.
+- **The writer says what KSCrash captures for the report.** The call takes the
+  kind of capture (`capturing:`, a `ReportCapture`), named for what gets run to
+  build the report the writer receives: `.snapshot`, where the report pipeline captures this process now,
+  for a report about this process (a profile), or `.identity`, where nothing is
+  captured beyond the report's own identity, for a report about something else
+  (a MetricKit diagnostic describes a process that already died, and keeps
+  nothing else the pipeline writes). `.identity` does not run the pipeline, so a
+  writer that would replace what the pipeline writes does not pay for it.
+  An identity report only adds data to the store, so none of the app's
+  crash-time callbacks run for it. Swift has the one call; C has one function
+  per capture (`kscrash_reportSnapshot`, `kscrash_reportIdentity`), since the
+  two share only their argument checks: one raises an event through the User
+  monitor, as `kscrash_reportUserException` does, and the other adds to the
+  store, as `kscrash_addUserReport` does. Rejected, after being built once: one
+  C function with a bool choosing the path, which left arguments that mean
+  nothing to one of the two.
+- **A part the writer has no use for is never captured.** A snapshot takes the
+  parts to leave out (`.snapshot(omitting: .binaryImages)`), which reach the
+  event's context before the report is written (`omitBinaryImages`, the field
+  the profiler set on its own event before it wrote through this call), so the
+  pipeline does not write them. Rejected: writing the part and letting the
+  writer's closure remove it, which builds, decodes and discards it on every
+  report. The image list is the only part with an option, since it is the only
+  one a writer asks to leave out. Threads are the opposite case, a snapshot
+  records none, and asking for them is an addition to the snapshot, not an
+  omission.
+- **The writer completes a snapshot from inside the pipeline's pass.** The
+  pipeline owns a report write from start to finish: the will-write callback,
+  the report built, whoever adds to it, the write into the store, the did-write
+  callback, finalization, with the write gate held throughout. The pipeline
+  builds the report in memory and calls out before the write to disk; the
+  writer's closure runs in that callout, and the pipeline then stores the
+  result and runs every later step itself, as for any report. The closure lives
+  by the rules of everything else that runs in a pass (the app's
+  is-writing callback, a monitor's section writer): a crash in it is a crash in
+  the handler, events that yield to a report in flight are dropped while it
+  runs, and it cannot raise another event. Rejected, after being built once:
+  handing the report out of the pipeline for the caller to complete and store,
+  copied from how MetricKit did it by hand. Every step the pipeline runs after
+  a write then had to be rebuilt outside it: finalize by id, then the did-write
+  callback with the event's requirements carried out, and the write gate, which
+  was missed, so the report was stitched with nothing marking it in flight.
+  The call takes no lock of its own: an identity report never enters the
+  pipeline, and a snapshot enters it as any event does.
+- **An event's report goes to the event's destination, which is its file or
+  its memory.** A `KSCrashReportDestination` is a struct of callbacks (open,
+  write, flush, close) and a context, and the report writer hands its bytes to
+  one without knowing what is behind it. Two exist, a file and heap memory, and
+  a new place for a report to go is a new destination. The event context holds
+  one destination, never empty: the pipeline hands every event out writing to
+  its file, and a source that wants the report completed first points it at
+  the event's memory. The handler writes the report to the destination. For a
+  report in memory it then calls out to the completion, which writes the
+  finished report to the event's file, and from there the report is any other
+  report. A file with no path of its own gets its place in the store, which
+  replaces the `reportPath` member. Rejected, after being built once: one
+  member on the context per place a report can go, and fields on
+  `KSBufferedWriter` that made it a file or a sink depending on which were
+  set. `KSBufferedWriter` stays a file writer and is private to the file
+  destination. Whether a write is async-signal-safe follows from its
+  destination, so an event that needs async safety gets no report in memory.
+- **The app owns what it configures; KSCrash keeps it from breaking the
+  system, not from choosing.** The install is where the app decides how its
+  reporting is set up, and the results of that choice are the app's:
+  - Which monitors and stitchers are installed. A writer that leaves data in a
+    sidecar needs its stitcher installed at the launch that delivers the
+    report. An app that writes such reports and later installs without that
+    stitcher gets them delivered without that data.
+  - The report cap (`maxReportCount`). Every written report counts toward it,
+    oldest deleted first whatever the kind, so an app that writes many reports
+    sets a cap that fits.
+  - When a report is sent. A send skips reports of the current run; an app that
+    wants one sent in the run that wrote it names it
+    (`sendReports(with:only:)`), with the id the write returned.
+- **The profiler stops being a monitor.** It detects nothing and is never
+  started or stopped; it only writes a report when the app asks for one. It
+  writes through the report-writing call above, which runs the report pipeline
+  underneath, hands the caller the report as the model to change, and stores
+  the result. MetricKit writes through the same call. Rejected: registering the profiler at install as
+  a plugin (it is not a monitor, and the app would have to list it), and a call
+  that builds the report without the pipeline (the app's crash-time callbacks and
+  the monitors' event-time updates would stop running for these reports).
+- **A profile's report starts when the profile starts**
+  ([#1068](https://github.com/kstenerud/KSCrash/issues/1068)), after
+  [#1042](https://github.com/kstenerud/KSCrash/issues/1042) and report staging
+  ([#924](https://github.com/kstenerud/KSCrash/issues/924)). Today the samples
+  live in memory and the report is written at the end, so a long profile is
+  heaviest when it is written and a crash loses every sample. The report is
+  written at the start and staged while the profile runs, and the samples go to
+  a per-report sidecar tied to it, holding addresses only. A built-in profiler
+  monitor that only stitches, as UserInfo does, builds the profile at delivery.
+  `endProfile` keeps the report, a new `cancelProfile` deletes it and its
+  sidecar, and a crash mid-profile leaves it staged for the next launch to
+  promote; `writeReport()` goes away. The report carries `binary_images` as
+  every report does and the backend symbolicates, so the in-process symbol
+  lookup goes. A profile is always a report of its own, never part of a crash
+  report: a run has many reports.
+- **An install failure is reported through the error the install throws.** The
+  error carries what the app needs to log it. Recording the failure on the run
+  summary is on hold.
 - **Enabling reports whether the monitor started, for plugins and built-ins
   alike, with the monitor-base refactor,** since the table's `setEnabled` is
   implemented by every monitor. A monitor that failed

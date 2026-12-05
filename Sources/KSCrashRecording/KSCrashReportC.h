@@ -34,6 +34,7 @@
 
 #import "KSCrashMonitorContext.h"
 #include "KSCrashNamespace.h"
+#include "KSCrashReportDestination.h"
 #import "KSCrashReportWriter.h"
 #include "KSCrashReportWriterCallbacks.h"
 
@@ -85,7 +86,8 @@ typedef enum {
     /** The report file was created and written to the end. Errors after creation are not detected. */
     KSCrashReportWriteStatusOK = 0,
 
-    /** The report file could not be created, so nothing was written. */
+    /** The report's destination could not be opened (a file could not be created), so nothing
+     *  was written. */
     KSCrashReportWriteStatusNotCreated,
 } KSCrashReportWriteStatus;
 
@@ -100,6 +102,39 @@ typedef enum {
  */
 KSCrashReportWriteStatus kscrashreport_writeStandardReport(struct KSCrash_MonitorContext *const monitorContext,
                                                            const char *path);
+
+/** Write a standard crash report to a destination: open it, write the report, close it.
+ *
+ * As async-signal-safe as the destination is.
+ *
+ * @param monitorContext Contextual information about the event and environment.
+ *                       The caller must fill this out before passing it in.
+ *
+ * @param destination Where the report's bytes go.
+ *
+ * @return KSCrashReportWriteStatusNotCreated when the destination could not be opened, in
+ *         which case nothing was written.
+ */
+KSCrashReportWriteStatus kscrashreport_writeStandardReportTo(struct KSCrash_MonitorContext *const monitorContext,
+                                                             const KSCrashReportDestination *destination);
+
+/** Write a report holding only its identity to a destination: the `report` section, and an
+ * error section holding the error type. Nothing about the process or the system is captured.
+ *
+ * @param reportID The report's id.
+ *
+ * @param monitorID Who is writing the report (`report.monitor_id`).
+ *
+ * @param errorType The report's error type (`crash.error.type`).
+ *
+ * @param destination Where the report's bytes go.
+ *
+ * @return KSCrashReportWriteStatusNotCreated when the destination could not be opened, in
+ *         which case nothing was written.
+ */
+KSCrashReportWriteStatus kscrashreport_writeIdentityReportTo(const char *reportID, const char *monitorID,
+                                                             const char *errorType,
+                                                             const KSCrashReportDestination *destination);
 
 /** Write a minimal crash report to a file.
  *
