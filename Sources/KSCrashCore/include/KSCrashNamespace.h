@@ -231,6 +231,7 @@
 #define kscrash_clearRunID KSCRASH_NS(kscrash_clearRunID)
 #define kscrash_documentsPath KSCRASH_NS(kscrash_documentsPath)
 #define kscrash_getDeviceID KSCRASH_NS(kscrash_getDeviceID)
+#define kscrash_getInstallFailure KSCRASH_NS(kscrash_getInstallFailure)
 #define kscrash_getLastRunID KSCRASH_NS(kscrash_getLastRunID)
 #define kscrash_getMaxRunSummaryCount KSCRASH_NS(kscrash_getMaxRunSummaryCount)
 #define kscrash_getPreviousTerminationReason KSCRASH_NS(kscrash_getPreviousTerminationReason)

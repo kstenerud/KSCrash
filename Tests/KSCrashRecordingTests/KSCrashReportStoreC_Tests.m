@@ -75,6 +75,20 @@
     kscrs_setStitchConfig(&_storeConfig);
 }
 
+- (void)testInitialize_AFailureLeavesTheReasonInErrno
+{
+    // A file where the reports folder would go.
+    NSString *file = [self.tempPath stringByAppendingPathComponent:@"not-a-folder"];
+    XCTAssertTrue([NSData.data writeToFile:file atomically:YES]);
+    NSString *reports = [file stringByAppendingPathComponent:@"Reports"];
+    KSCrashReportStoreCConfiguration config = _storeConfig;
+    config.reportsPath = reports.UTF8String;
+
+    errno = 0;
+    XCTAssertEqual(kscrs_initialize(&config), KSCrashInstallErrorCouldNotCreatePath);
+    XCTAssertEqual(errno, ENOTDIR);
+}
+
 - (void)prepareReportStoreWithSidecarsWithPathEnd:(NSString *)pathEnd
 {
     self.reportStorePath = [self.tempPath stringByAppendingPathComponent:pathEnd];
