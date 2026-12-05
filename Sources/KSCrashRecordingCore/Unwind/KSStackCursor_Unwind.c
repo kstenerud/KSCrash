@@ -52,8 +52,14 @@
  *
  * This approach is used by PLCrashReporter and prevents spurious frames
  * at the bottom of the stack.
+ *
+ * The address is judged as it would be reported, with its upper bits stripped: a raw value
+ * can be far above the NULL page and still name an address inside it.
  */
-static inline bool isValidCodeAddress(uintptr_t address) { return address > PAGE_SIZE; }
+static inline bool isValidCodeAddress(uintptr_t address)
+{
+    return kscpu_normaliseInstructionPointer(address) > PAGE_SIZE;
+}
 
 // MARK: - Types
 
@@ -477,20 +483,25 @@ static bool advanceCursor(KSStackCursor *cursor)
     if (ctx->topFrame == KSTopFrame_Unwind) {
         ctx->topFrame = KSTopFrame_Done;
 
+        // No code runs at a PC in the NULL page (a call through a null pointer), so there is no
+        // frame there to unwind. The frame record in FP is the caller's, or an older one when the
+        // caller keeps none, and only the caller's own unwind info can say which.
+        const bool hasFrame = ctx->lr == 0 || isValidCodeAddress(ctx->pc);
+
         // LR is the top frame's to unwind with (a frameless function returns through it) and no
         // other frame's. Left in place, any frame further down whose unwind info says frameless
         // would hand it back as its own return address.
         const uintptr_t reportedLR = ctx->lr;
-        const bool unwound = unwindOneFrame(ctx, false /* pcIsReturnAddress */, &nextAddress);
+        const bool unwound = hasFrame && unwindOneFrame(ctx, false /* pcIsReturnAddress */, &nextAddress);
         ctx->lr = 0;
 
         if (!unwound) {
             if (reportedLR == 0) {
                 return false;
             }
-            // Nothing describes the top frame and it has no frame record to follow, so it was
-            // entered by a call and has changed nothing: the registers are still the caller's,
-            // and LR is where the caller resumes.
+            // The top frame has nothing to unwind: no code ran there, or nothing describes it and
+            // it has no frame record to follow. The registers are still the caller's, and LR is
+            // where the caller resumes.
             ctx->pc = reportedLR;
         } else if (reportedLR == 0 ||
                    kscpu_normaliseInstructionPointer(nextAddress) != kscpu_normaliseInstructionPointer(reportedLR)) {

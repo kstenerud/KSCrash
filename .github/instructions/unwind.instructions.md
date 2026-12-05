@@ -47,6 +47,15 @@ recorded here.
   function pointer leaves it at zero or outside every image, and the callers are
   still there to walk. A context whose PC, LR and FP are all zero was never
   filled in and has no frames.
+- **A PC in the NULL page has no frame to unwind.** No code ran there, so the
+  walk carries on from LR with SP and FP untouched, and the caller is unwound
+  with its own unwind info. Following the frame record in FP instead skips a
+  caller that keeps no record, and drops a caller whose return address equals
+  LR. A PC outside every image but not in the NULL page still gets the
+  frame-record walk, because code may have run there and pushed a record.
+- **An address is judged as it is reported, with its upper bits stripped.** The
+  NULL page check normalises first, so a scratch value in LR such as
+  `0x8000000000000010` is not reported as `0x10`.
 - **x86 is separate.** It has no LR, and what it gets wrong at the top of a
   stack is [#1072](https://github.com/kstenerud/KSCrash/issues/1072).
 - **The cursor never walks from registers on watchOS.** Thread state cannot be

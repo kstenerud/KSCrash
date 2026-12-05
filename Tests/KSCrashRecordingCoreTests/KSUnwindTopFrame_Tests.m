@@ -513,6 +513,34 @@ static size_t frameRecordChain(uintptr_t fp, uintptr_t *outAddresses, size_t cap
     [self assertWalk:walk isExactly:@[ @"0x0", @"callA", @"callB", @"callC", @"callD" ]];
 }
 
+/// A null call made by the DWARF-only caller. No code ran at the zero PC, so FP and SP are
+/// still that caller's, and its own unwind info is what finds the return address it keeps in
+/// its saved-LR slot. The frame record in FP belongs to the frame above it.
+- (void)testNullPCUnderDwarfCallerIsExact
+{
+    const KSUnwindFixtureAddresses *a = &ksunwind_fixture_addresses;
+    [self layCallerChain];
+    uintptr_t dwarfFrame = self.recA - KSUNWIND_FIXTURE_DWARF_FRAME_SIZE;
+    *(uintptr_t *)(dwarfFrame + KSUNWIND_FIXTURE_DWARF_LR_OFFSET) = a->callReturn[0];
+
+    KSTestRegisters registers = { .pc = 0, .sp = dwarfFrame, .fp = self.recA, .lr = a->dwarfCallReturn };
+    KSTestWalk walk = walkRegisters(registers, METHODS(kAllMethods), KSTEST_MAX_FRAMES);
+    [self assertWalk:walk isExactly:@[ @"0x0", @"dwarfCall", @"callA", @"callB", @"callC", @"callD" ]];
+}
+
+/// A null call made by a function that was itself called from the same call site: LR and the
+/// return address in the caller's frame record are the same value, and both are frames.
+- (void)testNullPCUnderRecursionIsExact
+{
+    [self layCallerChain];
+    [self layTopRecord];
+    KSTestRegisters registers = {
+        .pc = 0, .sp = self.recTop, .fp = self.recTop, .lr = ksunwind_fixture_addresses.callReturn[0]
+    };
+    KSTestWalk walk = walkRegisters(registers, METHODS(kAllMethods), KSTEST_MAX_FRAMES);
+    [self assertWalk:walk isExactly:@[ @"0x0", @"callA", @"callA", @"callB", @"callC", @"callD" ]];
+}
+
 /// A context that was never filled in has no frames, not a single frame at address zero.
 - (void)testEmptyContextHasNoFrames
 {
@@ -585,6 +613,16 @@ static size_t frameRecordChain(uintptr_t fp, uintptr_t *outAddresses, size_t cap
 {
     KSTestRegisters registers = [self framedOnTopWithStaleLR];
     registers.lr = 0x10;
+    KSTestWalk walk = walkRegisters(registers, METHODS(kAllMethods), KSTEST_MAX_FRAMES);
+    [self assertWalk:walk isExactly:@[ @"framed+loop", @"callA", @"callB", @"callC", @"callD" ]];
+}
+
+/// The same for a value that is only in the null page once its upper bits are stripped, as
+/// every reported address is.
+- (void)testFramedOnTopWithSmallLRUnderHighBitsIsExact
+{
+    KSTestRegisters registers = [self framedOnTopWithStaleLR];
+    registers.lr = 0x8000000000000010;
     KSTestWalk walk = walkRegisters(registers, METHODS(kAllMethods), KSTEST_MAX_FRAMES);
     [self assertWalk:walk isExactly:@[ @"framed+loop", @"callA", @"callB", @"callC", @"callD" ]];
 }
