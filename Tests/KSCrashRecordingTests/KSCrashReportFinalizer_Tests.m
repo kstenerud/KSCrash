@@ -32,6 +32,7 @@
 #import "KSCrashReportStoreC+Private.h"
 #import "KSCrashReportStoreC.h"
 #import "KSJSONCodecObjC.h"
+#import "MonitorTestControl.h"
 
 #include <inttypes.h>
 
@@ -90,7 +91,7 @@ static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused con
 static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 {
     if (api->monitorId != NULL) {
-        kscm_removeMonitor(api->monitorId(api->context));
+        monitortest_remove(api->monitorId(api->context));
     }
 }
 
@@ -195,7 +196,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     kscma_initAPI(&_testMonitorAPI);
     _testMonitorAPI.monitorId = finalizerTestMonitorId;
     _testMonitorAPI.createStitchedReport = finalizerTestStitchReport;
-    kscm_addPluginMonitor(&_testMonitorAPI);
+    monitortest_addPlugin(&_testMonitorAPI);
 }
 
 #pragma mark - Null / Invalid Input
@@ -475,7 +476,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     kscma_initAPI(&_failingMonitorAPI);
     _failingMonitorAPI.monitorId = failingMonitorId;
     _failingMonitorAPI.createStitchedReport = failingStitchReport;
-    kscm_addPluginMonitor(&_failingMonitorAPI);
+    monitortest_addPlugin(&_failingMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];
@@ -503,7 +504,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     kscma_initAPI(&_failingMonitorAPI);
     _failingMonitorAPI.monitorId = failingMonitorId;
     _failingMonitorAPI.createStitchedReport = failingStitchReport;
-    kscm_addPluginMonitor(&_failingMonitorAPI);
+    monitortest_addPlugin(&_failingMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];
@@ -522,7 +523,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     kscma_initAPI(&_noopMonitorAPI);
     _noopMonitorAPI.monitorId = noopMonitorId;
     _noopMonitorAPI.createStitchedReport = noopStitchReport;
-    kscm_addPluginMonitor(&_noopMonitorAPI);
+    monitortest_addPlugin(&_noopMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];

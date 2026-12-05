@@ -39,6 +39,7 @@ extern void kscrash_testcode_setRunID(const char *runID);
 #import "KSJSONCodec.h"
 #import "KSMachineContext.h"
 #import "KSStackCursor_SelfThread.h"
+#import "MonitorTestControl.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -109,7 +110,7 @@ static KSCrashMonitorAPI g_nullContractMonitorAPI;
 static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 {
     if (api->monitorId != NULL) {
-        kscm_removeMonitor(api->monitorId(api->context));
+        monitortest_remove(api->monitorId(api->context));
     }
 }
 
@@ -148,7 +149,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     kscma_initAPI(monitorAPI);
     monitorAPI->monitorId = idFunc;
     monitorAPI->writeInReportSection = section;
-    kscm_addPluginMonitor(monitorAPI);
+    monitortest_addPlugin(monitorAPI);
 
     struct KSMachineContext machineContext = { 0 };
     XCTAssertTrue(ksmc_getContextForThread(pthread_mach_thread_np(pthread_self()), &machineContext, true));
@@ -379,7 +380,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     kscma_initAPI(&g_nullContractMonitorAPI);
     g_nullContractMonitorAPI.monitorId = nullContractMonitorId;
     g_nullContractMonitorAPI.writeInReportSection = nullContractWriteSection;
-    kscm_addPluginMonitor(&g_nullContractMonitorAPI);
+    monitortest_addPlugin(&g_nullContractMonitorAPI);
 
     NSString *path = [self temporaryReportPath];
     @try {
