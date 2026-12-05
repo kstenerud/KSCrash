@@ -346,25 +346,32 @@ int ksfu_readLineFromFD(const int fd, char *const buffer, const int maxLength)
 bool ksfu_makePath(const char *absolutePath)
 {
     bool isSuccessful = false;
+    // The caller reads errno to say why, and logging and free may each change it.
+    int failure = 0;
     char *pathCopy = strdup(absolutePath);
     for (char *ptr = pathCopy + 1; *ptr != '\0'; ptr++) {
         if (*ptr == '/') {
             *ptr = '\0';
             if (mkdir(pathCopy, S_IRWXU) < 0 && errno != EEXIST) {
-                KSLOG_ERROR("Could not create directory %s: %s", pathCopy, strerror(errno));
+                failure = errno;
+                KSLOG_ERROR("Could not create directory %s: %s", pathCopy, strerror(failure));
                 goto done;
             }
             *ptr = '/';
         }
     }
     if (mkdir(pathCopy, S_IRWXU) < 0 && errno != EEXIST) {
-        KSLOG_ERROR("Could not create directory %s: %s", pathCopy, strerror(errno));
+        failure = errno;
+        KSLOG_ERROR("Could not create directory %s: %s", pathCopy, strerror(failure));
         goto done;
     }
     isSuccessful = true;
 
 done:
     free(pathCopy);
+    if (!isSuccessful) {
+        errno = failure;
+    }
     return isSuccessful;
 }
 

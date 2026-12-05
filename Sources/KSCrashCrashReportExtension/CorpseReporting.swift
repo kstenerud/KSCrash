@@ -131,7 +131,7 @@ extension KSCrash {
             } else {
                 try? FileManager.default.removeItem(at: manifestURL)
             }
-            throw InstallError(code: result)
+            throw InstallError.afterInstall(returning: result)
         }
         let active = CorpseReporting.Active(
             savesKCData: savesKCData,

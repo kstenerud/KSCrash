@@ -57,7 +57,7 @@ public final class KSCrash: Sendable {
     /// A configuration that cannot be installed as given throws `InstallError.invalidConfiguration`
     /// before anything is touched; a second install throws `InstallError.alreadyInstalled`.
     /// An install that fails after that is final: nothing stays installed, and every later call
-    /// throws the same error.
+    /// throws `InstallError.failedEarlier` carrying that error, without trying again.
     public func install(_ configuration: InstallConfiguration) throws {
         try configuration.validate()
         let locations = try configuration.locations
@@ -115,7 +115,8 @@ public final class KSCrash: Sendable {
                 os_log(.error, "Session recording is unavailable: no sessions path")
             }
         } catch {
-            // The C install keeps its failure, so a later call is answered with this same error.
+            // The C install keeps its failure, so a later call is answered with it, as
+            // `failedEarlier`, without running.
             state.withLock { $0.installing = false }
             throw error
         }
