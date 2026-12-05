@@ -885,4 +885,16 @@
 #endif
 }
 
+- (void)testMakePath_AFailureLeavesTheReasonInErrno
+{
+    // A file where a folder of the path would go.
+    NSString *file = [self.tempPath stringByAppendingPathComponent:@"not-a-folder"];
+    XCTAssertTrue([NSData.data writeToFile:file atomically:YES]);
+    NSString *below = [file stringByAppendingPathComponent:@"a/b"];
+
+    errno = 0;
+    XCTAssertFalse(ksfu_makePath(below.UTF8String));
+    XCTAssertEqual(errno, ENOTDIR);
+}
+
 @end

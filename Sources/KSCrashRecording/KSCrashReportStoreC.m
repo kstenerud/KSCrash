@@ -893,8 +893,11 @@ static void pruneReports(const KSCrashReportStoreCConfiguration *const config)
 KSCrashInstallErrorCode kscrs_initialize(const KSCrashReportStoreCConfiguration *const configuration)
 {
     KSCrashInstallErrorCode result = KSCrashInstallErrorNone;
+    // The caller reads errno to say why, and logging and the unlock may each change it.
+    int failure = 0;
     pthread_mutex_lock(&g_mutex);
     if (ksfu_makePath(configuration->reportsPath) == false) {
+        failure = errno;
         KSLOG_ERROR(@"Could not create path: %s", configuration->reportsPath);
         result = KSCrashInstallErrorCouldNotCreatePath;
     } else {
@@ -907,6 +910,9 @@ KSCrashInstallErrorCode kscrs_initialize(const KSCrashReportStoreCConfiguration 
         pruneReports(configuration);
     }
     pthread_mutex_unlock(&g_mutex);
+    if (result != KSCrashInstallErrorNone) {
+        errno = failure;
+    }
     return result;
 }
 

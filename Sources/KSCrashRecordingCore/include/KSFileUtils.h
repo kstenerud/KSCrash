@@ -144,7 +144,7 @@ int ksfu_readLineFromFD(const int fd, char *buffer, int maxLength);
  *
  * @param absolutePath The full, absolute path to create.
  *
- * @return true if successful.
+ * @return true if successful. On failure errno says why the directory could not be made.
  */
 bool ksfu_makePath(const char *absolutePath);
 

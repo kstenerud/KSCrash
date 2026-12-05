@@ -89,7 +89,7 @@ extension InstallConfiguration {
         defer { KSCrashCConfiguration_Release(&config) }
         let code = kscrash_install(locations.root.path, &config)
         if code != KSCrashInstallError.Code.none {
-            throw InstallError(code: code)
+            throw InstallError.afterInstall(returning: code)
         }
     }
 }
