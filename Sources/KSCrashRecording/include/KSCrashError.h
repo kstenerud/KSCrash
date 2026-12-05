@@ -53,9 +53,7 @@ typedef
   KSCrashInstallErrorPathTooLong,
   KSCrashInstallErrorCouldNotCreatePath,
   KSCrashInstallErrorCouldNotInitializeStore,
-  KSCrashInstallErrorCouldNotInitializeMemory,
   KSCrashInstallErrorCouldNotInitializeCrashState,
-  KSCrashInstallErrorCouldNotSetLogFilename,
   KSCrashInstallErrorCouldNotRegisterPlugin }
 #ifndef __OBJC__
 KSCrashInstallErrorCode
