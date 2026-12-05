@@ -525,6 +525,7 @@ let package = Package(
         .testTarget(
             name: Targets.crashReportExtension.tests,
             dependencies: [
+                .target(name: Targets.testTools),
                 .target(name: Targets.crashReportExtension),
                 .target(name: Targets.kscrash),
                 .target(name: Targets.monitorPlugins),
@@ -537,7 +538,8 @@ let package = Package(
         .testTarget(
             name: Targets.monitorPlugins.tests,
             dependencies: [
-                .target(name: Targets.monitorPlugins)
+                .target(name: Targets.testTools),
+                .target(name: Targets.monitorPlugins),
             ]
         ),
 
@@ -559,6 +561,7 @@ let package = Package(
         .testTarget(
             name: Targets.monitors.tests,
             dependencies: [
+                .target(name: Targets.testTools),
                 .target(name: Targets.monitors),
                 .target(name: Targets.report),
                 .target(name: Targets.crashReportExtension),
