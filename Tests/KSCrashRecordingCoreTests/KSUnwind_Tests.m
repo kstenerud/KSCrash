@@ -964,9 +964,8 @@ static KSTestUnwindSection validTestUnwindSection(void)
 
 - (void)testCompactUnwind_ARM64_FramelessWithStack
 {
-    // A frameless function with locals still returns through LR; only SP moves, by the stack
-    // size. Nothing on its stack is a return address, so the top slot holds a marker that must
-    // not come back.
+    // A frameless function returns through LR and only SP moves, by the stack size. The marker
+    // in the top slot of its frame is not a return address.
 
     // Encoding: FRAMELESS mode with stack size = 2 (meaning 2*16 = 32 bytes)
     uint32_t stackSizeEncoded = 2;
@@ -1042,8 +1041,8 @@ static KSTestUnwindSection validTestUnwindSection(void)
 
 - (void)testCompactUnwind_ARM64_NoUnwindInfoFails
 {
-    // An encoding of zero means the function has no unwind info, not that it is a leaf. The
-    // decode fails, with a usable LR too, so the next unwind method gets the frame.
+    // A function with no unwind info: the decode fails whatever LR holds, so the next unwind
+    // method gets the frame.
     KSCompactUnwindResult result;
     XCTAssertFalse(kscu_arm64_decode(0, 0x1000, 0x2000, 0x3000, 0x4000, &result, mach_task_self()));
     XCTAssertFalse(result.valid);

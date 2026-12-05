@@ -33,8 +33,7 @@
 //
 // The cursor's answer is to report both: the PC, then LR, then the return address the top
 // frame itself unwinds to unless that is the value LR already gave. So a frame-based function
-// that has made a call shows one stale LR frame at index 1, and no state loses a caller
-// (issue #1071 was the caller going missing).
+// that has made a call shows one stale LR frame at index 1, and no state loses a caller.
 //
 // Two kinds of test, both asserting the whole frame list:
 //
@@ -400,14 +399,14 @@ static size_t frameRecordChain(uintptr_t fp, uintptr_t *outAddresses, size_t cap
 }
 
 /// A frame-pointer walk has no unwind info to say the top function is a leaf. FP is the
-/// caller's record, and the return address in it comes after LR, not instead of the caller.
+/// caller's record, and the return address in it comes after LR.
 - (void)testLeafOnTopIsExactWithFramePointerOnly
 {
     KSTestWalk walk = walkRegisters([self leafOnTop], METHODS(kFramePointerOnly), KSTEST_MAX_FRAMES);
     [self assertWalk:walk isExactly:@[ @"leaf+loop", @"callA", @"callB", @"callC", @"callD" ]];
 }
 
-/// With compact unwind alone the walk must still get from the leaf to its callers.
+/// Compact unwind alone gets from the leaf to its callers.
 - (void)testLeafOnTopIsExactWithCompactOnly
 {
     KSTestWalk walk = walkRegisters([self leafOnTop], METHODS(kCompactOnly), KSTEST_MAX_FRAMES);
@@ -537,9 +536,8 @@ static size_t frameRecordChain(uintptr_t fp, uintptr_t *outAddresses, size_t cap
     [self assertWalk:walk isExactly:@[ @"fresh+loop", @"callA", @"callB", @"callC", @"callD" ]];
 }
 
-/// Issue #1071. The caller of a frame-based function is at [fp + 8]; LR is left over from
-/// the function's own last call. LR is reported (the stale frame at index 1), and then the
-/// caller, which used to be unwound past without being reported.
+/// The caller of a frame-based function is at [fp + 8]; LR is left over from the function's
+/// own last call. LR is reported (the stale frame at index 1), and then the caller.
 - (void)testFramedOnTopWithStaleLRIsExact
 {
     KSTestWalk walk = walkRegisters([self framedOnTopWithStaleLR], METHODS(kAllMethods), KSTEST_MAX_FRAMES);
@@ -896,8 +894,8 @@ static NSArray<NSString *> *stackFrom(uintptr_t pc, const uintptr_t *extra, size
                      }];
 }
 
-/// Issue #1071 on a real thread: parked in a frame-based function that has already made a
-/// call. The stale LR is reported, then the whole record chain, the caller first.
+/// A real thread parked in a frame-based function that has already made a call. The stale LR
+/// is reported, then the whole record chain, the caller first.
 - (void)testThreadParkedInFramedFunctionAfterACallIsExact
 {
     [self withThreadParkedIn:ksunwind_fixture_framed_park

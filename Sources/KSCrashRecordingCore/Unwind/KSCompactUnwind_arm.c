@@ -95,8 +95,7 @@ bool kscu_arm_decode(compact_unwind_encoding_t encoding, uintptr_t pc __attribut
         KSLOG_TRACE("DWARF mode, cannot decode with compact unwind");
         return false;
     } else if (mode == 0) {
-        // An encoding of zero says the function has no unwind info. It does not say the function
-        // is a leaf, so compact unwind cannot unwind it and the next method gets the frame.
+        // No unwind info for this function. Nothing says whether it keeps a frame record.
         KSLOG_TRACE("No unwind info, cannot decode with compact unwind");
         return false;
     }

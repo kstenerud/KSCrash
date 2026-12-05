@@ -130,9 +130,9 @@ Lleaf_loop:
 // -----------------------------------------------------------------------------
 // void ksunwind_fixture_leaf_stack_park(KSUnwindFixtureGate *gate)
 // Frameless leaf with 32 bytes of locals (UNWIND_ARM64_MODE_FRAMELESS, stack size
-// 32). The return address is still in LR. The top slot of the frame holds
-// KSUNWIND_FIXTURE_LOCAL_MARKER, a value that is not a return address, so an
-// unwinder that reads the return address off the stack for this encoding emits it.
+// 32). The return address is in LR. The top slot of the frame holds
+// KSUNWIND_FIXTURE_LOCAL_MARKER, a value that is not a return address, so one
+// read off the stack shows up in the frame list.
 // -----------------------------------------------------------------------------
     .globl  _ksunwind_fixture_leaf_stack_park
     .p2align 2

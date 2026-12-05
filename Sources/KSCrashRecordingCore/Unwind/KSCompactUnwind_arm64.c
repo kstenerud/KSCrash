@@ -176,13 +176,11 @@ bool kscu_arm64_decode(compact_unwind_encoding_t encoding, uintptr_t pc, uintptr
                     (unsigned long)result->framePointer);
         return true;
     } else if (mode == KSCU_UNWIND_ARM64_MODE_FRAMELESS) {
-        // A frameless function never saves FP/LR. Its return address stays in LR for the whole
-        // body, however much stack it uses, and only SP moves, by the stack size encoded in bits
-        // 12-23 in units of 16 bytes (compact_unwind_encoding.h, UNWIND_ARM64_MODE_FRAMELESS).
+        // The return address is in LR and only SP moves, by the stack size in bits 12-23 (units
+        // of 16 bytes).
         //
         // LR is only known for the frame at the top of the stack. For any frame further down
-        // the caller passes zero, and this encoding cannot unwind it: fail so the next unwind
-        // method gets the frame, rather than hand back a zero return address.
+        // the caller passes zero, and the next unwind method gets the frame.
         if (lr == 0) {
             KSLOG_TRACE("Frameless encoding but no LR, cannot unwind");
             return false;
@@ -203,10 +201,8 @@ bool kscu_arm64_decode(compact_unwind_encoding_t encoding, uintptr_t pc, uintptr
         KSLOG_TRACE("DWARF mode, cannot decode with compact unwind");
         return false;
     } else if (mode == 0) {
-        // An encoding of zero says the function has no unwind info (hand-written assembly without
-        // CFI, such as the syscall stubs). It does not say the function is a leaf: it can keep a
-        // frame record and make calls. Compact unwind cannot unwind it, so the next method gets
-        // the frame.
+        // No unwind info for this function (hand-written assembly without CFI, such as the
+        // syscall stubs). Nothing says whether it keeps a frame record.
         KSLOG_TRACE("No unwind info, cannot decode with compact unwind");
         return false;
     }
