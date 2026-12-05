@@ -339,6 +339,13 @@ them. When a decision changes or a new one is made, it is recorded here.
   every report does and the backend symbolicates, so the in-process symbol
   lookup goes. A profile is always a report of its own, never part of a crash
   report: a run has many reports.
+- **A failed install leaves the thread-cache worker running**
+  ([#1074](https://github.com/kstenerud/KSCrash/issues/1074)). The worker
+  starts before the last step that can fail (plugin registration), and it is a
+  detached thread nothing can stop. Known and left as is: the worker becomes a
+  dispatch timer that can be cancelled, which removes it. Rejected in the
+  meantime: starting the worker later, which leaves a thread that still cannot
+  be stopped, and making the thread stoppable or joinable.
 - **Recording an install failure on the run summary is on hold.** The failure
   reaches the app through the error the install throws (see "The install's
   error carries what the failing step knew").
