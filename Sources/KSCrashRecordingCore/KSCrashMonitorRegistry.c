@@ -97,6 +97,15 @@ static bool beginChange(KSCrashMonitorAPIList *monitorList)
 
 static void endChange(KSCrashMonitorAPIList *monitorList) { atomic_store(&monitorList->isChanging, false); }
 
+/** Refuses a change to monitors that are fixed for the run. An app's install adds its monitors
+ *  and then enables them, once, so real code never gets here: it is a caller's mistake.
+ */
+static void refuseFixed(const char *change)
+{
+    KSLOG_ERROR("The monitors are fixed for the run once they are enabled. Skipping %s.", change);
+    assert(!g_misuseAsserts);
+}
+
 /** Whether the monitor is enabled. The system holds a plugin's state, so a plugin is never asked;
  *  a built-in is, because it reports a handler that failed to install.
  */
@@ -164,6 +173,10 @@ static bool addMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorA
     }
     const KSCrashMonitorFlag flags = api->monitorFlags(api->context);
 
+    if (atomic_load(&monitorList->isFixed)) {
+        refuseFixed("the addition of a monitor");
+        return false;
+    }
     if (!beginChange(monitorList)) {
         return false;
     }
@@ -225,6 +238,31 @@ void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const char *monitor
     endChange(monitorList);
 }
 
+void kscmr_removeAllMonitors(KSCrashMonitorAPIList *monitorList)
+{
+    // This is how an install that failed takes back what it registered, and such an install
+    // has nothing running: it failed before enabling, or its enable pass left nothing on.
+    for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
+        KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
+        if (entry != NULL && isEnabled(entry)) {
+            refuseFixed("the removal of every monitor");
+            return;
+        }
+    }
+    if (!beginChange(monitorList)) {
+        return;
+    }
+    for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
+        KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
+        if (entry != NULL) {
+            atomic_store(&entry->state, KSCrashMonitorEntryClaimed);
+            setEnabled(entry, false);
+            atomic_store(&entry->state, KSCrashMonitorEntryFree);
+        }
+    }
+    endChange(monitorList);
+}
+
 #pragma mark - Queries
 
 const KSCrashMonitorAPI *kscmr_getMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId)
@@ -258,6 +296,14 @@ size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashS
 
 bool kscmr_enableMonitors(KSCrashMonitorAPIList *monitorList)
 {
+    // Fixed before the first monitor is told, so an add made from a monitor's own enable
+    // callback cannot land in an entry this pass has already gone by, where nothing would
+    // ever enable it.
+    if (atomic_exchange(&monitorList->isFixed, true)) {
+        refuseFixed("a second enable pass");
+        return false;
+    }
+
     bool isDebuggerUnsafe = ksdebug_isBeingTraced();
 
     if (isDebuggerUnsafe) {
@@ -272,6 +318,7 @@ bool kscmr_enableMonitors(KSCrashMonitorAPIList *monitorList)
     }
 
     bool anyMonitorActive = false;
+    bool hasCountedMonitor = false;
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
         if (entry == NULL) {
@@ -280,9 +327,17 @@ bool kscmr_enableMonitors(KSCrashMonitorAPIList *monitorList)
         setEnabled(entry, !(isDebuggerUnsafe && (entry->flags & KSCrashMonitorFlagDebuggerUnsafe)));
         const bool enabled = isEnabled(entry);
         if (!(entry->flags & KSCrashMonitorFlagPlugin)) {
+            hasCountedMonitor = true;
             anyMonitorActive |= enabled;
         }
         KSLOG_DEBUG("Monitor %s is now %sabled.", entry->monitorId, enabled ? "en" : "dis");
+    }
+
+    if (hasCountedMonitor && !anyMonitorActive) {
+        // None of the monitors that count could start, which fails the caller's install. What
+        // did start (the plugins) is stopped again, so the pass leaves nothing running and the
+        // install can take the monitors back out.
+        kscmr_disableAllMonitors(monitorList);
     }
 
     return anyMonitorActive;

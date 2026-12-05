@@ -30,6 +30,7 @@
 #import "KSCrashMonitor.h"
 #import "KSCrashMonitorContext.h"
 #import "KSCrashMonitor_NSException.h"
+#import "MonitorTestControl.h"
 
 @interface KSCrashMonitor_NSException_Tests : XCTestCase
 @end
@@ -49,7 +50,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 
 - (void)tearDown
 {
-    kscm_disableAllMonitors();
+    monitortest_disableAll();
     kscm_testcode_restoreState(g_savedMonitorState);
     [super tearDown];
 }

@@ -33,6 +33,7 @@
 #import "KSCrashReportStoreC.h"
 #import "KSJSONCodecObjC.h"
 #import "KSSessionStore.h"
+#import "MonitorTestControl.h"
 
 #include <inttypes.h>
 
@@ -788,7 +789,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testStitchOnRead"];
 
     KSCrashMonitorAPI api = [self makeTestStitchMonitorAPI];
-    kscm_addPluginMonitor(&api);
+    monitortest_addPlugin(&api);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];
@@ -801,7 +802,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded[@"test_stitch"], @"hello from sidecar");
 
-    kscm_removeMonitor(api.monitorId(api.context));
+    monitortest_remove(api.monitorId(api.context));
 }
 
 - (void)testThrowingStitchCallbackIsContainedAndDoesNotPoisonTheStore
@@ -812,7 +813,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     kscma_initAPI(&api);
     api.monitorId = throwingMonitorId;
     api.createStitchedReport = throwingStitchReport;
-    kscm_addPluginMonitor(&api);
+    monitortest_addPlugin(&api);
 
     NSString *reportID = [self writeReportWithRunId:[[NSUUID UUID] UUIDString]];
 
@@ -828,7 +829,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSString *path = [NSString stringWithFormat:@"%s/00000000000000000001-%@.json", _storeConfig.reportsPath, reportID];
     XCTAssertFalse(kscrs_finalizeReport(path.UTF8String, reportID.UTF8String));
 
-    kscm_removeMonitor(api.monitorId(api.context));
+    monitortest_remove(api.monitorId(api.context));
 
     // The regression this pins: an exception unwinding through the walk used to leave the
     // store mutex locked, so this next call deadlocked forever.
@@ -843,7 +844,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     kscma_initAPI(&api);
     api.monitorId = finalPassMonitorId;
     api.createStitchedReport = finalPassStitchReport;
-    kscm_addPluginMonitor(&api);
+    monitortest_addPlugin(&api);
 
     // No sidecars anywhere: the final pass alone must reach the monitor.
     NSString *reportID = [self writeReportWithRunId:[[NSUUID UUID] UUIDString]];
@@ -855,7 +856,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     XCTAssertEqualObjects(decoded[@"final_pass"], @YES, @"the final pass must run on read");
     XCTAssertEqualObjects(decoded[@"final_pass_sidecar_path"], @"null", @"the final pass has no sidecar file");
 
-    kscm_removeMonitor(api.monitorId(api.context));
+    monitortest_remove(api.monitorId(api.context));
 }
 
 // The store must reach session stitching even when there is no Lifecycle file to enumerate.
@@ -868,7 +869,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
         strlcpy(g_lifecycleSessionsPath, _storeConfig.runSummariesPath, sizeof(g_lifecycleSessionsPath));
         kscm_setSummarySidecarPathProvider(lifecycleSummarySidecarPath);
         KSCrashMonitorAPI *api = kscm_lifecycle_getAPI();
-        XCTAssertTrue(kscm_addPluginMonitor(api));
+        XCTAssertTrue(monitortest_addPlugin(api));
         XCTAssertFalse(api->isEnabled(api->context), @"The fixture must not create a live Lifecycle sidecar");
 
         XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath:@(_storeConfig.runSummariesPath)
@@ -969,29 +970,29 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     // Higher priority stitches last and wins the shared key: B wins here.
     apiA.priority = 0;
     apiB.priority = 10;
-    kscm_addPluginMonitor(&apiA);
-    kscm_addPluginMonitor(&apiB);
+    monitortest_addPlugin(&apiA);
+    monitortest_addPlugin(&apiB);
     NSString *reportID = [self writeReportWithRunId:runId];
     char *raw = kscrs_readReport(reportID.UTF8String, &_storeConfig, NULL);
     NSData *data = [NSData dataWithBytesNoCopy:raw length:strlen(raw) freeWhenDone:YES];
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded[@"ordered"], @"from-B");
-    kscm_removeMonitor(apiA.monitorId(apiA.context));
-    kscm_removeMonitor(apiB.monitorId(apiB.context));
+    monitortest_remove(apiA.monitorId(apiA.context));
+    monitortest_remove(apiB.monitorId(apiB.context));
 
     // Flip the priorities: A now wins, proving the order follows priority, not registration or the
     // directory listing.
     apiA.priority = 10;
     apiB.priority = 0;
-    kscm_addPluginMonitor(&apiA);
-    kscm_addPluginMonitor(&apiB);
+    monitortest_addPlugin(&apiA);
+    monitortest_addPlugin(&apiB);
     NSString *reportID2 = [self writeReportWithRunId:runId];
     char *raw2 = kscrs_readReport(reportID2.UTF8String, &_storeConfig, NULL);
     NSData *data2 = [NSData dataWithBytesNoCopy:raw2 length:strlen(raw2) freeWhenDone:YES];
     NSDictionary *decoded2 = [KSJSONCodec decode:data2 options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded2[@"ordered"], @"from-A");
-    kscm_removeMonitor(apiA.monitorId(apiA.context));
-    kscm_removeMonitor(apiB.monitorId(apiB.context));
+    monitortest_remove(apiA.monitorId(apiA.context));
+    monitortest_remove(apiB.monitorId(apiB.context));
 }
 
 - (void)testRunSidecarNotStitchedWhenNoMatchingSidecar
@@ -999,7 +1000,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testNoStitchNoSidecar"];
 
     KSCrashMonitorAPI api = [self makeTestStitchMonitorAPI];
-    kscm_addPluginMonitor(&api);
+    monitortest_addPlugin(&api);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];
@@ -1012,7 +1013,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertNil(decoded[@"test_stitch"]);
 
-    kscm_removeMonitor(api.monitorId(api.context));
+    monitortest_remove(api.monitorId(api.context));
 }
 
 - (void)testRunSidecarNotStitchedWithoutRegisteredMonitor
@@ -1037,7 +1038,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testStitchMultiple"];
 
     KSCrashMonitorAPI api = [self makeTestStitchMonitorAPI];
-    kscm_addPluginMonitor(&api);
+    monitortest_addPlugin(&api);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID1 = [self writeReportWithRunId:runId];
@@ -1057,7 +1058,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     XCTAssertEqualObjects(decoded1[@"test_stitch"], @"shared data");
     XCTAssertEqualObjects(decoded2[@"test_stitch"], @"shared data");
 
-    kscm_removeMonitor(api.monitorId(api.context));
+    monitortest_remove(api.monitorId(api.context));
 }
 
 - (NSString *)writeLargeReportWithRunId:(NSString *)runId reportKeyEarly:(BOOL)reportKeyEarly
