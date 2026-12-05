@@ -429,7 +429,9 @@ static bool advanceCursor(KSStackCursor *cursor)
         ctx->sp = kscpu_stackPointer(ctx->machineContext);
         ctx->fp = kscpu_framePointer(ctx->machineContext);
         ctx->lr = kscpu_linkRegister(ctx->machineContext);
-        ctx->prevSP = ctx->sp;  // Initialize for progress tracking
+        // prevSP stays zero, so the first frame-record step is not held to the SP the thread
+        // stopped with: a trampoline that has switched stacks has SP on one stack and its
+        // frame records on another.
 
 #if defined(__arm64__) || defined(__arm__)
         // A context that was never filled in (the thread's state could not be read) has no frames.

@@ -683,6 +683,30 @@ static size_t frameRecordChain(uintptr_t fp, uintptr_t *outAddresses, size_t cap
     [self assertWalk:walk isExactly:@[ @"bare+loop", @"bare+afterCall", @"callA", @"callB", @"callC", @"callD" ]];
 }
 
+/// A trampoline that has moved SP to a stack at a higher address while FP still points into
+/// the one it came from. Its frame record chain is intact, and where SP is says nothing
+/// about it.
+- (void)testFunctionWithoutUnwindInfoOnAnotherStackIsExact
+{
+    const KSUnwindFixtureAddresses *a = &ksunwind_fixture_addresses;
+    [self layCallerChain];
+    [self layTopRecord];
+    KSTestRegisters registers = {
+        .pc = a->bareLoop, .sp = (uintptr_t)&_stack[30], .fp = self.recTop, .lr = a->bareAfterCall
+    };
+    KSTestWalk walk = walkRegisters(registers, METHODS(kAllMethods), KSTEST_MAX_FRAMES);
+    [self assertWalk:walk isExactly:@[ @"bare+loop", @"bare+afterCall", @"callA", @"callB", @"callC", @"callD" ]];
+}
+
+/// The same with frame records as the only method.
+- (void)testFramedOnAnotherStackIsExactWithFramePointerOnly
+{
+    KSTestRegisters registers = [self framedOnTopWithStaleLR];
+    registers.sp = (uintptr_t)&_stack[30];
+    KSTestWalk walk = walkRegisters(registers, METHODS(kFramePointerOnly), KSTEST_MAX_FRAMES);
+    [self assertWalk:walk isExactly:@[ @"framed+loop", @"framed+afterCall", @"callA", @"callB", @"callC", @"callD" ]];
+}
+
 /// On top, before any call: LR and the saved return address are the same value, reported once.
 - (void)testFunctionWithoutUnwindInfoOnTopBeforeAnyCallIsExact
 {

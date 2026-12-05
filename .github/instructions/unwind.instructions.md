@@ -53,6 +53,12 @@ recorded here.
   caller that keeps no record, and drops a caller whose return address equals
   LR. A PC outside every image but not in the NULL page still gets the
   frame-record walk, because code may have run there and pushed a record.
+- **The first frame-record step is not held to the SP the thread stopped with.**
+  The frame-record walk stops when SP fails to move up between steps. A
+  trampoline that has switched stacks has SP on one stack and its frame records
+  on another, so that first comparison says nothing. The check on the frame
+  pointer itself (each record sits above the last) still applies from the first
+  step.
 - **An address is judged as it is reported, with its upper bits stripped.** The
   NULL page check normalises first, so a scratch value in LR such as
   `0x8000000000000010` is not reported as `0x10`.
