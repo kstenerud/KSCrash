@@ -745,7 +745,6 @@ extern void i_kslog_logCBasic(const char *fmt, ...);
 - (void)testCallSiteParity_LongSpecifiers
 {
     KSLOG_PARITY("Address 0x%lx is in NULL page - terminating unwind", 0x10UL);
-    KSLOG_PARITY("LR 0x%lx is in NULL page - terminating unwind", 0x10UL);
     KSLOG_PARITY("Compact unwind succeeded: returnAddr=0x%lx", 0x1234UL);
     KSLOG_PARITY("DWARF unwind failed for PC 0x%lx", 0x1234UL);
     KSLOG_PARITY("DWARF unwind succeeded: returnAddr=0x%lx", 0x1234UL);
@@ -772,16 +771,12 @@ extern void i_kslog_logCBasic(const char *fmt, ...);
     KSLOG_PARITY("Frame-based unwind: returnAddr=0x%lx, newSP=0x%lx, newFP=0x%lx", 0x1UL, 0x2UL, 0x3UL);
     KSLOG_PARITY("Frame-based unwind: returnAddr=0x%lx, newSP=0x%lx, newR7=0x%lx", 0x1UL, 0x2UL, 0x3UL);
     KSLOG_PARITY("Frameless immediate: returnAddr=0x%lx, stackSize=%u (encoded=%u)", 0x1234UL, 16u, 1u);
-    KSLOG_PARITY("Frameless leaf: returnAddr=0x%lx (from LR)", 0x1234UL);
     KSLOG_PARITY("Frameless leaf: returnAddr=0x%lx", 0x1234UL);
-    KSLOG_PARITY("Frameless non-leaf: returnAddr=0x%lx, stackSize=%u", 0x1234UL, 16u);
-    KSLOG_PARITY("LR fallback: stack direction violation, new FP 0x%lx <= current FP 0x%lx", 0x1UL, 0x2UL);
-    KSLOG_PARITY("LR path: stack direction violation, new FP 0x%lx <= current FP 0x%lx", 0x1UL, 0x2UL);
+    KSLOG_PARITY("Frameless: returnAddr=0x%lx (from LR), stackSize=%u", 0x1234UL, 16u);
     KSLOG_PARITY("No DWARF eh_frame info for PC 0x%lx", 0x1234UL);
     KSLOG_PARITY("No FDE found for PC 0x%lx", 0x1234UL);
     KSLOG_PARITY("No compact unwind entry for PC 0x%lx", 0x1234UL);
     KSLOG_PARITY("No compact unwind info for PC 0x%lx", 0x1234UL);
-    KSLOG_PARITY("No unwind info, assuming leaf: returnAddr=0x%lx (from LR)", 0x1234UL);
     KSLOG_PARITY("No unwind info, assuming leaf: returnAddr=0x%lx", 0x1234UL);
     KSLOG_PARITY("RBP-frame unwind: returnAddr=0x%lx, newRSP=0x%lx, newRBP=0x%lx", 0x1UL, 0x2UL, 0x3UL);
     KSLOG_PARITY("SP not progressing during FP walk (0x%lx <= 0x%lx) - marking end of stack", 0x1UL, 0x2UL);

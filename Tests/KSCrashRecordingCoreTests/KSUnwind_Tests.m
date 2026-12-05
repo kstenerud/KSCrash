@@ -962,36 +962,34 @@ static KSTestUnwindSection validTestUnwindSection(void)
     XCTAssertEqual(result.framePointer, fp, @"FP should be passed through unchanged");
 }
 
-- (void)testCompactUnwind_ARM64_FramelessNonLeaf
+- (void)testCompactUnwind_ARM64_FramelessWithStack
 {
-    // Test: Frameless non-leaf (stackSize > 0)
-    // Stack layout:
-    //   [SP + stackSize - 8] = return address (saved LR)
-    //   [SP + stackSize] = caller's stack
-    // New SP = SP + stackSize
+    // A frameless function with locals still returns through LR; only SP moves, by the stack
+    // size. Nothing on its stack is a return address, so the top slot holds a marker that must
+    // not come back.
 
     // Encoding: FRAMELESS mode with stack size = 2 (meaning 2*16 = 32 bytes)
-    uint32_t stackSizeEncoded = 2;  // 2 * 16 = 32 bytes
+    uint32_t stackSizeEncoded = 2;
     compact_unwind_encoding_t encoding = KSCU_UNWIND_ARM64_MODE_FRAMELESS | (stackSizeEncoded << 12);
 
-    // Create mock stack
     uintptr_t mockStack[8];
     mockStack[0] = 0x1111111111111111;  // Local at [SP+0]
     mockStack[1] = 0x2222222222222222;  // Local at [SP+8]
     mockStack[2] = 0x3333333333333333;  // Local at [SP+16]
-    mockStack[3] = 0xDEADBEEFCAFEBABE;  // Return address at [SP+24] (stackSize-8 = 32-8 = 24)
+    mockStack[3] = 0x5A5A5A5A5A5A5A5A;  // Local at [SP+24], the top slot of the frame
     mockStack[4] = 0x4444444444444444;  // Caller's stack at [SP+32]
 
     uintptr_t sp = (uintptr_t)&mockStack[0];
     uintptr_t fp = 0x9000;  // Should be passed through
+    uintptr_t lr = 0xDEADBEEFCAFEBABE;
 
     KSCompactUnwindResult result;
-    bool success = kscu_arm64_decode(encoding, 0x1000, sp, fp, 0, &result, mach_task_self());
+    bool success = kscu_arm64_decode(encoding, 0x1000, sp, fp, lr, &result, mach_task_self());
 
-    XCTAssertTrue(success, @"Frameless non-leaf decode should succeed");
+    XCTAssertTrue(success, @"Frameless decode should succeed");
     XCTAssertTrue(result.valid, @"Result should be valid");
     XCTAssertFalse(result.framePointerRestored, @"FP should NOT be restored for frameless");
-    XCTAssertEqual(result.returnAddress, 0xDEADBEEFCAFEBABE, @"Return address should be at SP+24");
+    XCTAssertEqual(result.returnAddress, lr, @"Return address should be from LR");
     XCTAssertEqual(result.stackPointer, (uintptr_t)&mockStack[4], @"New SP should be SP + 32");
     XCTAssertEqual(result.framePointer, fp, @"FP should be passed through unchanged");
 }
@@ -1003,22 +1001,30 @@ static KSTestUnwindSection validTestUnwindSection(void)
     uint32_t stackSizeEncoded = 8;  // 8 * 16 = 128 bytes
     compact_unwind_encoding_t encoding = KSCU_UNWIND_ARM64_MODE_FRAMELESS | (stackSizeEncoded << 12);
 
-    // Create mock stack with 128 bytes of locals + return address
-    uintptr_t mockStack[20];
-    for (int i = 0; i < 15; i++) {
-        mockStack[i] = (uintptr_t)(0x1000 + i);  // Local variables
-    }
-    mockStack[15] = 0xCAFEBABE12345678;  // Return address at [SP+120] (128-8)
-    mockStack[16] = 0x9999999999999999;  // Caller's stack at [SP+128]
-
-    uintptr_t sp = (uintptr_t)&mockStack[0];
+    uintptr_t sp = 0x7000;
+    uintptr_t lr = 0xCAFEBABE12345678;
 
     KSCompactUnwindResult result;
-    bool success = kscu_arm64_decode(encoding, 0x1000, sp, 0x5000, 0, &result, mach_task_self());
+    bool success = kscu_arm64_decode(encoding, 0x1000, sp, 0x5000, lr, &result, mach_task_self());
 
     XCTAssertTrue(success, @"Frameless with larger stack should succeed");
-    XCTAssertEqual(result.returnAddress, 0xCAFEBABE12345678, @"Return address should be at SP+120");
-    XCTAssertEqual(result.stackPointer, (uintptr_t)&mockStack[16], @"New SP should be SP + 128");
+    XCTAssertEqual(result.returnAddress, lr, @"Return address should be from LR");
+    XCTAssertEqual(result.stackPointer, sp + 128, @"New SP should be SP + 128");
+}
+
+- (void)testCompactUnwind_ARM64_FramelessWithoutLRFails
+{
+    // LR is only known for the frame at the top of the stack. Any other frame is decoded with a
+    // zero LR, and a frameless encoding cannot say where it returns: the decode fails so the
+    // next unwind method gets the frame, with or without a stack size.
+    KSCompactUnwindResult result;
+    XCTAssertFalse(
+        kscu_arm64_decode(KSCU_UNWIND_ARM64_MODE_FRAMELESS, 0x1000, 0x7000, 0x5000, 0, &result, mach_task_self()));
+    XCTAssertFalse(result.valid);
+
+    compact_unwind_encoding_t withStack = KSCU_UNWIND_ARM64_MODE_FRAMELESS | (2u << 12);
+    XCTAssertFalse(kscu_arm64_decode(withStack, 0x1000, 0x7000, 0x5000, 0, &result, mach_task_self()));
+    XCTAssertFalse(result.valid);
 }
 
 - (void)testCompactUnwind_ARM64_DwarfMode
@@ -1032,6 +1038,18 @@ static KSTestUnwindSection validTestUnwindSection(void)
 
     XCTAssertFalse(success, @"DWARF mode should fail compact unwind decode");
     XCTAssertFalse(result.valid, @"Result should not be valid");
+}
+
+- (void)testCompactUnwind_ARM64_NoUnwindInfoFails
+{
+    // An encoding of zero means the function has no unwind info, not that it is a leaf. The
+    // decode fails, with a usable LR too, so the next unwind method gets the frame.
+    KSCompactUnwindResult result;
+    XCTAssertFalse(kscu_arm64_decode(0, 0x1000, 0x2000, 0x3000, 0x4000, &result, mach_task_self()));
+    XCTAssertFalse(result.valid);
+
+    XCTAssertFalse(kscu_arm64_decode(0, 0x1000, 0x2000, 0x3000, 0, &result, mach_task_self()));
+    XCTAssertFalse(result.valid);
 }
 
 - (void)testCompactUnwind_ARM64_NullFP
