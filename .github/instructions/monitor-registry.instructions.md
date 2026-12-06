@@ -327,6 +327,21 @@ them. When a decision changes or a new one is made, it is recorded here.
   second way to write a Swift monitor, outside the monitor layer, and it could
   only write into `system`, which is KSCrash's own section. With it gone, the
   only Swift code that fills in a C monitor table is the layer's bridge.
+- **A launch stitches with the monitors it has**
+  ([#1041](https://github.com/kstenerud/KSCrash/issues/1041), closed without a
+  change). The store finds a stitcher through the registry, so a monitor this
+  launch leaves out does not stitch the reports it saved in earlier launches.
+  Which monitors a launch has is the app's choice, and an app that changes
+  them between launches has chosen this too. Among the built-ins it only
+  reaches the Watchdog, the one stitching monitor that can be left out: for one
+  launch after `.hangs` is turned off, the report of a run that ended during a
+  hang goes out as written, a fatal SIGKILL with no hang section. A plugin
+  dropped between launches leaves its saved reports unstitched in the same way,
+  and nothing could change that, so built-ins and plugins follow one rule.
+  Rejected: adding every built-in on every install and installing only the
+  chosen ones, and a separate table of built-in stitchers. Each adds a second
+  state or a second lookup for one launch per device. The caller is told on
+  `InstallConfiguration.monitors`.
 
 ## Decided for later
 

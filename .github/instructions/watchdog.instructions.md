@@ -119,5 +119,7 @@ made, it is recorded here.
   [#924](https://github.com/kstenerud/KSCrash/issues/924)'s to fix.
 - **A saved hang report is only stitched while `.hangs` is on.** The store
   stitches with the monitors the current launch registered, so a launch with
-  hangs off delivers an earlier run's hang report unstitched. The fix belongs to
-  the store, in [#1041](https://github.com/kstenerud/KSCrash/issues/1041).
+  hangs off delivers an earlier run's hang report unstitched. That is left as it
+  is ([#1041](https://github.com/kstenerud/KSCrash/issues/1041), closed): see
+  "A launch stitches with the monitors it has" in
+  `monitor-registry.instructions.md`.
