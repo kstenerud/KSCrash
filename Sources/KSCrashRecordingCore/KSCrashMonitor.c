@@ -613,13 +613,13 @@ bool kscm_testcode_isHandlingFatalException(void)
 }
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase
-// Clears only the fatal latch. A test that simulates a fatal event must undo it, or every later
-// event in the process is refused; kscm_testcode_resetState is the wrong tool for that, since it
-// wipes the registered monitors and callbacks along with it.
+// Clears the fatal flag and the in-flight count, and nothing else. kscm_testcode_resetState is
+// the wrong tool for that, since it wipes the registered monitors and callbacks along with them.
 void kscm_testcode_clearHandlingFatalException(void)
 {
+    // Nothing in the library reads this flag, so leaving it set refuses no event.
     g_state.isHandlingFatalException = false;
-    // The in-flight count is the other process-global latch a test can leave set, by
+    // The in-flight count is the process-global state a test can leave set that matters, by
     // notifying an event it never hands to the handler. Left standing it outlives the
     // suite and every later yielding event is refused, which would look like a dead
     // monitor rather than a dirty fixture.

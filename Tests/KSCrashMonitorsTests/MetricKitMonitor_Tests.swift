@@ -39,9 +39,10 @@ import XCTest
     final class MetricKitMonitorTests: XCTestCase {
 
         /// One bridge for the whole class, installed with an empty callbacks table the way
-        /// `Monitor_Tests` drives the bridge, enough for every test here, none of which write
-        /// an actual report through the host. (Constructing a second bridge is fine; only
-        /// registering two with the same id is refused, and nothing here registers.)
+        /// `Monitor_Tests` drives the bridge, enough for the tests that drive the bridge alone.
+        /// The end-to-end section below adds this same bridge to a real pipeline to write
+        /// reports through the host. (Constructing a second bridge is fine; only registering
+        /// two with the same id is refused.)
         private static let bridge: Monitor<MetricKitMonitor> = {
             let bridge = MetricKitMonitor.plugin(.init())
             var callbacks = KSCrash_ExceptionHandlerCallbacks()
@@ -147,16 +148,9 @@ import XCTest
             let reportsDirectory = try XCTUnwrap(
                 Self.pipelineReportsDirectory, "a report-writing pipeline should be available")
 
-            guard let url = monitor.writeSkeletonReport() else {
-                // When every test target shares one process, an earlier suite's simulated
-                // fatal crash latches the pipeline's fatal state for the rest of the process
-                // and further writes are dropped by design (see .claude/rules/testing.md).
-                try XCTSkipIf(
-                    kscm_testcode_isHandlingFatalException(),
-                    "an earlier suite simulated a fatal crash in this process")
-                XCTFail("writeSkeletonReport should produce a temp report URL once the pipeline is installed")
-                return
-            }
+            let url = try XCTUnwrap(
+                monitor.writeSkeletonReport(),
+                "writeSkeletonReport should produce a temp report URL once the pipeline is installed")
             defer { try? FileManager.default.removeItem(at: url) }
 
             let data = try Data(contentsOf: url)
@@ -183,13 +177,7 @@ import XCTest
         private func storedReport(_ store: () -> Report.ID?) throws -> Report {
             let reportsDirectory = try XCTUnwrap(
                 Self.pipelineReportsDirectory, "a report-writing pipeline should be available")
-            guard let reportID = store() else {
-                try XCTSkipIf(
-                    kscm_testcode_isHandlingFatalException(),
-                    "an earlier suite simulated a fatal crash in this process")
-                XCTFail("the diagnostic should be stored once the pipeline is installed")
-                throw XCTSkip("no report")
-            }
+            let reportID = try XCTUnwrap(store(), "the diagnostic should be stored once the pipeline is installed")
 
             var config = KSCrashReportStoreCConfiguration_Default()
             let cReportsPath = strdup(reportsDirectory.path)
