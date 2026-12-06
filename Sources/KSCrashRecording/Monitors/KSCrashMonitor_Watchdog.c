@@ -251,8 +251,6 @@ static KSCrash_ExceptionHandlerCallbacks g_callbacks = { 0 };
 #pragma mark - Sidecar lifecycle -
 // ============================================================================
 
-static const char *monitorId(__unused void *context);
-
 // Creates the run sidecar for `hang` at `path` and returns its mapping, or NULL.
 // The file is built at "<path>.tmp" and renamed into place once every field is
 // written, so a reader opening `path` finds no file or the complete sidecar,
@@ -383,7 +381,7 @@ static void populateReportForCurrentHang(KSHangMonitor *monitor)
     char sidecarPath[PATH_MAX] = { 0 };
     KSHangSidecar *sidecar = NULL;
     if (g_callbacks.getRunSidecarPath &&
-        g_callbacks.getRunSidecarPath(monitorId(NULL), sidecarPath, sizeof(sidecarPath))) {
+        g_callbacks.getRunSidecarPath(KSCrashMonitorID_Watchdog, sidecarPath, sizeof(sidecarPath))) {
         sidecar = sidecar_create(sidecarPath, &hang);
     }
     if (!sidecar) {
@@ -1006,10 +1004,6 @@ bool kshang_isRunning(void) { return isFollowingHangs(); }
 #pragma mark - Monitor API -
 // ============================================================================
 
-static const char *monitorId(__unused void *context) { return "Watchdog"; }
-
-static KSCrashMonitorFlag monitorFlags(__unused void *context) { return KSCrashMonitorFlagNone; }
-
 static void removeUnreportedHangAtExit(void);
 
 static bool onInstall(__unused void *context)
@@ -1196,19 +1190,17 @@ bool kscm_watchdog_testcode_staleTickStartsHang(bool mainWokeAgain)
 
 KSCrashMonitorAPI *kscm_watchdog_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.init = monitorInit;
-        api.monitorId = monitorId;
-        api.monitorFlags = monitorFlags;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-        api.addContextualInfoToEvent = addContextualInfoToEvent;
-        api.createStitchedReport = kscm_watchdog_createStitchedReport;
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_Watchdog,
         // Watchdog is last among the sidecar layers so its fatality resolution on its own
         // reports wins; only the corpse final-pass layer sits above, and it never touches
         // watchdog reports.
-        api.priority = KSCrashStitchPriorityWatchdog;
-    }
+        .priority = KSCrashStitchPriorityWatchdog,
+        .init = monitorInit,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+        .addContextualInfoToEvent = addContextualInfoToEvent,
+        .createStitchedReport = kscm_watchdog_createStitchedReport,
+    };
     return &api;
 }

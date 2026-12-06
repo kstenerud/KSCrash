@@ -38,8 +38,6 @@
 
 #pragma mark - Test monitor stitch callback
 
-static const char *finalizerTestMonitorId(__unused void *context) { return "FinalizerTestMonitor"; }
-
 static CFDictionaryRef finalizerTestStitchReport(CFDictionaryRef reportDict, const char *sidecarPath,
                                                  KSCrashSidecarScope scope, __unused void *context)
 {
@@ -67,7 +65,6 @@ static CFDictionaryRef finalizerTestStitchReport(CFDictionaryRef reportDict, con
 
 // A stitch callback that always fails (returns NULL), simulating
 // a monitor that can't parse the report during finalization.
-static const char *failingMonitorId(__unused void *context) { return "FailingTestMonitor"; }
 
 static CFDictionaryRef failingStitchReport(__unused CFDictionaryRef reportDict, __unused const char *sidecarPath,
                                            __unused KSCrashSidecarScope scope, __unused void *context)
@@ -76,7 +73,6 @@ static CFDictionaryRef failingStitchReport(__unused CFDictionaryRef reportDict, 
 }
 
 // A stitch callback that has nothing to change (returns the input).
-static const char *noopMonitorId(__unused void *context) { return "NoopTestMonitor"; }
 
 static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused const char *sidecarPath,
                                         __unused KSCrashSidecarScope scope, __unused void *context)
@@ -91,7 +87,7 @@ static CFDictionaryRef noopStitchReport(CFDictionaryRef reportDict, __unused con
 static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 {
     if (api->monitorId != NULL) {
-        monitortest_remove(api->monitorId(api->context));
+        monitortest_remove(api->monitorId);
     }
 }
 
@@ -193,8 +189,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 
 - (void)registerTestMonitor
 {
-    kscma_initAPI(&_testMonitorAPI);
-    _testMonitorAPI.monitorId = finalizerTestMonitorId;
+    _testMonitorAPI.monitorId = "FinalizerTestMonitor";
     _testMonitorAPI.createStitchedReport = finalizerTestStitchReport;
     monitortest_addPlugin(&_testMonitorAPI);
 }
@@ -473,8 +468,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     [self prepareStore:@"testStitchFailure"];
 
     // Register a monitor whose stitch callback always returns NULL
-    kscma_initAPI(&_failingMonitorAPI);
-    _failingMonitorAPI.monitorId = failingMonitorId;
+    _failingMonitorAPI.monitorId = "FailingTestMonitor";
     _failingMonitorAPI.createStitchedReport = failingStitchReport;
     monitortest_addPlugin(&_failingMonitorAPI);
 
@@ -501,8 +495,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     // sidecar to reread on a retry: a NULL there is "nothing to add", and
     // finalization must not be held back by it (a plugin written to the old
     // always-a-path contract returns NULL exactly there).
-    kscma_initAPI(&_failingMonitorAPI);
-    _failingMonitorAPI.monitorId = failingMonitorId;
+    _failingMonitorAPI.monitorId = "FailingTestMonitor";
     _failingMonitorAPI.createStitchedReport = failingStitchReport;
     monitortest_addPlugin(&_failingMonitorAPI);
 
@@ -520,8 +513,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     [self prepareStore:@"testNoopSidecar"];
 
     // Register a monitor whose stitch callback returns the report unchanged
-    kscma_initAPI(&_noopMonitorAPI);
-    _noopMonitorAPI.monitorId = noopMonitorId;
+    _noopMonitorAPI.monitorId = "NoopTestMonitor";
     _noopMonitorAPI.createStitchedReport = noopStitchReport;
     monitortest_addPlugin(&_noopMonitorAPI);
 

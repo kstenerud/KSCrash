@@ -56,14 +56,6 @@
     api->onUninstall(NULL);
 }
 
-#else
-
-- (void)testNoImplementation
-{
-    KSCrashMonitorAPI *api = kscm_signal_getAPI();
-    XCTAssertTrue(api->monitorId(NULL) != NULL);
-}
-
 #endif
 
 @end

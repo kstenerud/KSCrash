@@ -132,8 +132,6 @@ KSCrashReportOutcome kscm_user_reportSnapshot(const char *writerID, const char *
     return result.reportId[0] != '\0' ? KSCrashReportOutcomeStored : KSCrashReportOutcomeNotStored;
 }
 
-static const char *monitorId(__unused void *context) { return "UserReported"; }
-
 static bool onInstall(__unused void *context)
 {
     g_isRunning = true;
@@ -146,12 +144,11 @@ static void init(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *co
 
 KSCrashMonitorAPI *kscm_user_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.init = init;
-        api.monitorId = monitorId;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_User,
+        .init = init,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+    };
     return &api;
 }

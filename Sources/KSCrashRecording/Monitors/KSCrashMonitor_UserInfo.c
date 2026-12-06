@@ -47,16 +47,13 @@
 
 static void monitorInit(__unused KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context) {}
 
-static const char *monitorId(__unused void *context) { return KSUSERINFO_MONITOR_ID; }
-
 KSCrashMonitorAPI *kscm_userinfo_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.init = monitorInit;
-        api.monitorId = monitorId;
-        api.createStitchedReport = kscm_userinfo_createStitchedReport;
-        api.priority = KSCrashStitchPriorityUserInfo;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSUSERINFO_MONITOR_ID,
+        .priority = KSCrashStitchPriorityUserInfo,
+        .init = monitorInit,
+        .createStitchedReport = kscm_userinfo_createStitchedReport,
+    };
     return &api;
 }

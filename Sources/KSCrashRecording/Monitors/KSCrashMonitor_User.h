@@ -81,6 +81,9 @@ KSCrashReportOutcome kscm_user_reportSnapshot(const char *writerID, const char *
                                               KSCrashReportOmission omitting, KSCrashReportCompletion complete,
                                               void *context);
 
+/** The monitor's id. */
+#define KSCrashMonitorID_User "UserReported"
+
 /** Access the Monitor API.
  */
 KSCrashMonitorAPI *kscm_user_getAPI(void);

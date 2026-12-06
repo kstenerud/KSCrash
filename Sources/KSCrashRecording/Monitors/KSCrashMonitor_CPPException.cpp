@@ -336,10 +336,6 @@ static void setHandler()
 #pragma mark - Public API -
 // ============================================================================
 
-static const char *monitorId(__unused void *context) { return "CPPException"; }
-
-static KSCrashMonitorFlag monitorFlags(__unused void *context) { return KSCrashMonitorFlagNone; }
-
 static bool onInstall(__unused void *context)
 {
     // Running before the handler goes in, so the handler deals with an event from its first
@@ -374,13 +370,11 @@ static void init(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *co
 
 extern "C" KSCrashMonitorAPI *kscm_cppexception_getAPI()
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.init = init;
-        api.monitorId = monitorId;
-        api.monitorFlags = monitorFlags;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_CPPException,
+        .init = init,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+    };
     return &api;
 }

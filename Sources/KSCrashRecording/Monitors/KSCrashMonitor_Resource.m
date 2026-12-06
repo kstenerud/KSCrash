@@ -537,8 +537,6 @@ bool ksresource_getSnapshotForRunID(const char *runID, KSCrash_ResourceData *out
 #pragma mark - Monitor API -
 // ============================================================================
 
-static const char *monitorId(__unused void *context) { return "Resource"; }
-
 static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context)
 {
     g_callbacks = *callbacks;
@@ -609,15 +607,14 @@ static void onUninstall(__unused void *context)
 
 KSCrashMonitorAPI *kscm_resource_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.init = monitorInit;
-        api.monitorId = monitorId;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-        api.createStitchedReport = kscm_resource_createStitchedReport;
-        api.priority = KSCrashStitchPriorityResource;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_Resource,
+        .priority = KSCrashStitchPriorityResource,
+        .init = monitorInit,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+        .createStitchedReport = kscm_resource_createStitchedReport,
+    };
     return &api;
 }
 

@@ -137,29 +137,25 @@ final class InstallConfigurationTests: XCTestCase {
             monitorID = UnsafePointer(strdup(id)!)
             api = .allocate(capacity: 1)
             api.initialize(to: KSCrashMonitorAPI())
-            // The production pattern: defaults for every slot first.
-            kscma_initAPI(api)
-            api.pointee.monitorFlags = { _ in MonitorFlags.plugin }
-            let id = monitorID
-            api.pointee.context = UnsafeMutableRawPointer(mutating: id)
-            api.pointee.monitorId = { context in
-                context.map { UnsafePointer($0.assumingMemoryBound(to: CChar.self)) }
-            }
+            api.pointee.flags = .plugin
+            api.pointee.monitorId = monitorID
         }
     }
 
-    func test_validate_requiresEveryCallbackTheCoreInvokes() {
+    func test_validate_requiresOnlyAnId() {
         var config = InstallConfiguration(namespace: "Ns")
         let plugin = CountedPlugin(0)
-        let flags = plugin.api.pointee.monitorFlags
-        plugin.api.pointee.monitorFlags = nil
+        let id = plugin.api.pointee.monitorId
+        plugin.api.pointee.monitorId = nil
         config.plugins = [plugin]
-        XCTAssertThrowsError(try config.validate(), "a hole the core would call must fail validation") { error in
+        XCTAssertThrowsError(try config.validate(), "a monitor is named by its id, so one without it must fail") {
+            error in
             guard case .invalidConfiguration? = error as? InstallError else { return XCTFail("\(error)") }
         }
-        plugin.api.pointee.monitorFlags = flags
-        // The event hook is optional; the core skips a plugin without one.
-        plugin.api.pointee.addContextualInfoToEvent = nil
+        plugin.api.pointee.monitorId = id
+        // Every callback is optional: this table sets none.
+        XCTAssertNil(plugin.api.pointee.`init`)
+        XCTAssertNil(plugin.api.pointee.onInstall)
         XCTAssertNoThrow(try config.validate())
     }
 
@@ -173,14 +169,13 @@ final class InstallConfigurationTests: XCTestCase {
         }
     }
 
-    func test_validate_rejectsBuiltInAndPlaceholderMonitorIDs() {
+    func test_validate_rejectsBuiltInMonitorIDs() {
         var config = InstallConfiguration(namespace: "Ns")
-        // Built-in ids route sections and sidecars, and the placeholder is
-        // not an identity. Both must fail before the C registry's debug-only
-        // assert.
+        // Built-in ids route sections and sidecars, so a plugin taking one
+        // must fail before the C registry's debug-only assert.
         // "profile" is not in the monitor table, but the profiler registers its own bridge
         // under it outside the plugin list, so it is reserved all the same.
-        for reserved in ["System", "Watchdog", "UserInfo", "unset", "profile"] {
+        for reserved in ["System", "Watchdog", "UserInfo", "profile"] {
             config.plugins = [CountedPlugin(id: reserved)]
             XCTAssertThrowsError(try config.validate(), reserved) { error in
                 guard case .invalidConfiguration? = error as? InstallError else { return XCTFail("\(error)") }
