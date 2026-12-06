@@ -1028,13 +1028,13 @@ static atomic_int g_counter = 0;
  * recrash. Each probe needs its own thread: a second notify from a thread that already
  * holds a handler slot matches on the handler thread alone, whatever the offending
  * thread says. */
-- (BOOL)recrashSeenByWorkerNotifying:(thread_t)offendingThread
+- (BOOL)recrashSeenByWorkerNotifying:(thread_t)offendingThread fatal:(BOOL)isFatal
 {
     __block BOOL isRecrash = NO;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     NSThread *worker = [[NSThread alloc] initWithBlock:^{
         KSCrash_MonitorContext *ctx = dummyExceptionHandlerCallbacks.notify(
-            offendingThread, (KSCrash_ExceptionHandlingRequirements) { .shouldWriteReport = true });
+            offendingThread, (KSCrash_ExceptionHandlingRequirements) { .isFatal = isFatal, .shouldWriteReport = true });
         isRecrash = ctx->requirements.crashedDuringExceptionHandling;
         dummyExceptionHandlerCallbacks.handle(ctx);
         dispatch_semaphore_signal(done);
@@ -1051,8 +1051,9 @@ static atomic_int g_counter = 0;
     // report, so if such an event named it as the offending thread, the recrash check
     // would match the live handler slot and the event would rewrite that report's file
     // in place, destroying it. An observed subject is passed as MACH_PORT_NULL, which
-    // must not match a live slot; naming the thread still must, since that is a real
-    // recrash for a fault delivered to a different handler thread.
+    // must not match a live slot. Naming the thread must not either while the event is
+    // non-fatal, since healthy code raised it and no handler crashed. Only a fatal event
+    // naming it is a real recrash: a fault delivered to a different handler thread.
     kscm_addMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
@@ -1066,9 +1067,12 @@ static atomic_int g_counter = 0;
     // slot matches on the handler thread alone, whatever the offending thread says.
     // The semaphore is the happens-before edge for reading the result back; polling
     // isFinished would leave the read racing the worker's write.
-    XCTAssertFalse([self recrashSeenByWorkerNotifying:MACH_PORT_NULL],
+    XCTAssertFalse([self recrashSeenByWorkerNotifying:MACH_PORT_NULL fatal:NO],
                    @"An observed subject must not be read as a recrash");
-    XCTAssertTrue([self recrashSeenByWorkerNotifying:subject],
+    XCTAssertFalse([self recrashSeenByWorkerNotifying:subject fatal:NO],
+                   @"A non-fatal event is no recrash, whichever thread it names");
+    // Last: a recrash latches, and a second one would end the process.
+    XCTAssertTrue([self recrashSeenByWorkerNotifying:subject fatal:YES],
                   @"A thread that faulted while handling is still a recrash");
 
     dummyExceptionHandlerCallbacks.handle(held);
