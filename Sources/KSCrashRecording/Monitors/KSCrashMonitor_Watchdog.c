@@ -456,7 +456,7 @@ static void populateReportForCurrentHang(KSHangMonitor *monitor)
     KSStackCursor stackCursor;
     kssc_initWithUnwind(&stackCursor, KSSC_MAX_STACK_DEPTH, &machineContext);
 
-    kscm_fillMonitorContext(crashContext, kscm_watchdog_getAPI());
+    kscm_fillMonitorContext(crashContext, KSCrashMonitorID_Watchdog);
     crashContext->registersAreValid = true;
     crashContext->offendingMachineContext = &machineContext;
     crashContext->stackCursor = &stackCursor;

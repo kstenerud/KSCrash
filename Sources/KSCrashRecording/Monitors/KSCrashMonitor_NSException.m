@@ -152,7 +152,7 @@ static KS_NOINLINE void handleException(NSException *exception, BOOL isUserRepor
         KSMachineContext machineContext = { 0 };
         ksmc_getContextForThread(thisThread, &machineContext, true);
 
-        kscm_fillMonitorContext(crashContext, kscm_nsexception_getAPI());
+        kscm_fillMonitorContext(crashContext, KSCrashMonitorID_NSException);
         crashContext->offendingMachineContext = &machineContext;
         crashContext->registersAreValid = false;
         crashContext->NSException.name = exceptionName;

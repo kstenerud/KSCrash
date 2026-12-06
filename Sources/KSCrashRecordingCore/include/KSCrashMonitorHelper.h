@@ -56,13 +56,20 @@ static inline void __attribute__((noreturn)) kscm_exit(int code, bool requiresAs
     }
 }
 
-static void inline kscm_fillMonitorContext(KSCrash_MonitorContext *monitorContext, KSCrashMonitorAPI *monitorApi)
-{
-    if (monitorContext) {
-        monitorContext->monitorId = monitorApi->monitorId;
-        monitorContext->monitorFlags = monitorApi->flags;
-    }
-}
+/** Stamps an event with the monitor it came from. A monitor calls this on the context that
+ *  `notify` handed it, before filling in the rest.
+ *
+ *  The id and flags written are the system's own copy for the monitor registered under
+ *  `monitorId`, not anything read from the monitor's table. When no monitor is registered under
+ *  that id, the event carries the id as given and no flags.
+ *
+ *  Safe inside a crash handler.
+ *
+ * @param monitorContext The event's context. NULL does nothing.
+ * @param monitorId The id of the monitor raising the event. It must stay valid for as long as
+ *                  the event is being handled.
+ */
+void kscm_fillMonitorContext(KSCrash_MonitorContext *monitorContext, const char *monitorId);
 
 #ifdef __cplusplus
 }

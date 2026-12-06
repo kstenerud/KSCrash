@@ -238,7 +238,7 @@ static void reportCPUState(KSCrashCPU *cpu) KS_KEEP_FUNCTION_IN_STACKTRACE
     KSStackCursor stackCursor;
     kssc_initWithUnwind(&stackCursor, KSSC_MAX_STACK_DEPTH, &machineContext);
 
-    kscm_fillMonitorContext(ctx, kscm_resource_getAPI());
+    kscm_fillMonitorContext(ctx, KSCrashMonitorID_Resource);
     ctx->offendingMachineContext = &machineContext;
     ctx->registersAreValid = true;
     ctx->stackCursor = &stackCursor;
