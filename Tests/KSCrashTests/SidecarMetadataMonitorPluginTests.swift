@@ -25,8 +25,6 @@
 //
 
 import Foundation
-import KSCrashBootMonitor
-import KSCrashDiskMonitor
 import KSCrashRecording
 import KSCrashRecordingCore
 import KSCrashReportModel
@@ -340,22 +338,6 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
         }.map { $0.takeRetainedValue() as NSDictionary }
     }
 
-    func test_diskMonitor_wiresTheEventHook_andInstalls() throws {
-        let plugin = DiskMonitor.plugin()
-        XCTAssertEqual(String(cString: plugin.api.pointee.monitorId), "DiscSpace")
-        // The values land in the System sidecar and SystemStitch delivers
-        // them; both are covered by the System monitor tests. The plugin's
-        // own surface is enablement and the event-time hook wiring.
-        let hook = unsafeBitCast(plugin.api.pointee.addContextualInfoToEvent, to: UnsafeRawPointer?.self)
-        let refresh =
-            kscm_system_refreshFreeStorageAtEvent
-            as (@convention(c) (UnsafeMutablePointer<KSCrash_MonitorContext>?, UnsafeMutableRawPointer?) -> Void)?
-        XCTAssertEqual(hook, unsafeBitCast(refresh, to: UnsafeRawPointer?.self))
-
-        XCTAssertTrue(plugin.api.pointee.onInstall(plugin.api.pointee.context))
-        plugin.api.pointee.onUninstall(plugin.api.pointee.context)
-    }
-
     /// A scratch plugin on the base, standing in for a third-party recorder:
     /// the shipped monitors record through the System sidecar, so the base's
     /// own record/stitch path is covered here directly.
@@ -369,18 +351,6 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
                     system["test_value"] = value
                 }
             })
-    }
-
-    func test_bootMonitor_wiresTheSystemRecording_andHasNothingToStart() throws {
-        let plugin = BootMonitor.plugin()
-        XCTAssertEqual(String(cString: plugin.api.pointee.monitorId), "BootTime")
-        // The value lands in the System sidecar via kscm_system_setBootTime
-        // and SystemStitch delivers it; both are covered by the System
-        // monitor tests. The plugin's own surface is the all-monitors-installed
-        // recording hook.
-        XCTAssertNil(plugin.api.pointee.onInstall, "it has nothing to start")
-        XCTAssertNil(plugin.api.pointee.onUninstall)
-        plugin.api.pointee.notifyAllMonitorsInstalled?(plugin.api.pointee.context)
     }
 
     func test_basePlugin_recordsTheKey_andStitchesIt() throws {
@@ -420,10 +390,5 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path.path) }
 
         XCTAssertNil(stitched(plugin, monitorID: "TestSidecar", report: ["report": ["id": "x"]]))
-    }
-
-    func test_plugins_areDistinctInstances() {
-        XCTAssertTrue(DiskMonitor.plugin() !== DiskMonitor.plugin())
-        XCTAssertTrue(BootMonitor.plugin() !== BootMonitor.plugin())
     }
 }

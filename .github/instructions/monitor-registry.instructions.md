@@ -280,6 +280,9 @@ them. When a decision changes or a new one is made, it is recorded here.
   timer can fire once more after it is cancelled. The Watchdog keeps its own
   logic for finishing a hang (see the watchdog decisions). The rest hold
   nothing: their hooks are the only code that touched the old flag.
+  DiskMonitor has a timer too and holds nothing: a fire that is already
+  running when the timer is cancelled only records the disk sizes once more,
+  which is safe at any time.
 - **A crash monitor's handler is never taken out to stop the monitor**
   ([#698](https://github.com/kstenerud/KSCrash/pull/698): "Disabling a monitor
   NEVER uninstalls it. The handler remains, and no-ops when disabled."). Taking
@@ -296,14 +299,18 @@ them. When a decision changes or a new one is made, it is recorded here.
   install pass still leaves out monitors declaring `KSCrashMonitorFlagPlugin`,
   read from the stored flags, so that behaviour did not change with the kind.
 
-## Decided for later
-
-- **DiskMonitor and BootMonitor move onto the monitor layer** ([#1048](https://github.com/kstenerud/KSCrash/issues/1048)),
-  keeping `DiskMonitor.plugin()` and `BootMonitor.plugin()` and their ids.
-  DiskMonitor's free-storage refresh at event time stays its own C function
+- **DiskMonitor and BootMonitor are `CrashMonitor` types on the Swift monitor
+  layer** ([#1048](https://github.com/kstenerud/KSCrash/issues/1048)), the
+  same shape as `UIMonitor`: `DiskMonitor.plugin()` and `BootMonitor.plugin()`
+  come from the protocol, and the ids are unchanged. DiskMonitor's
+  free-storage refresh at event time stays its own C function
   (`kscm_system_refreshFreeStorageAtEvent`), handed over as
   `unsafeCallbacks.willHandleEvent`. BootMonitor records the boot time in
-  `allMonitorsDidInstall`.
+  `allMonitorsDidInstall`. No shipped monitor writes its own C table from
+  Swift any more.
+
+## Decided for later
+
 - **Writing a report is its own capability of KSCrash, separate from
   monitors.** A monitor is a detector: chosen at install, fixed for the run,
   hooked into the process. Writing a report needs no monitor and no
