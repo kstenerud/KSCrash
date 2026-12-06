@@ -132,7 +132,7 @@ typedef struct KSCrashMonitorAPI {
     /** Called to allow the monitor to add contextual information to an event context. Runs for
      *  every event while the monitor is running, inside the crash handler when the event has
      *  one, so it must be async-signal-safe. May be NULL. */
-    void (*addContextualInfoToEvent)(KSCrash_MonitorContext *eventContext, void *context);
+    void (*willHandleEvent)(KSCrash_MonitorContext *eventContext, void *context);
 
     /** Called once every monitor has been installed, before the run context is set up. Use
      *  this to record current-run data the run context needs (e.g. boot time, disc space).

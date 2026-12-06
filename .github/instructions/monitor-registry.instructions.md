@@ -13,7 +13,7 @@ them. When a decision changes or a new one is made, it is recorded here.
   we can't touch swift during that time"), and a plugin may be Swift. So inside a
   crash handler the system never asks a plugin anything: not its flags, not its
   id. The one plugin callback that runs there is
-  `addContextualInfoToEvent`, which must be async-signal-safe C, and which may be
+  `willHandleEvent`, which must be async-signal-safe C, and which may be
   NULL. `kscmr_uninstallAsyncSafeMonitors` only ever considers built-ins.
 - **No plugin Swift runs while this process's threads are suspended.** That is
   the same hazard as a crash handler: a suspended thread can hold a lock the
@@ -28,7 +28,10 @@ them. When a decision changes or a new one is made, it is recorded here.
   `UnsafeCrashTimeCallbacks`. Its one slot is `willHandleEvent`. The names were
   chosen over "crash time" and over `willReportEvent` (an event can still be
   dropped after the hook runs) and `willWriteReport` (already a different hook
-  on `UnsafeCrashTimeCallbacks`). A monitor that sets none has no hook.
+  on `UnsafeCrashTimeCallbacks`). A monitor that sets none has no hook. The C
+  table's slot has the same name, `willHandleEvent` (it was
+  `addContextualInfoToEvent`): one hook, one name, and the name says when it
+  runs, where the old one said one of the things a monitor might do in it.
 - **A monitor's kind comes from how it was registered.** `kscm_addBuiltInMonitor`
   registers a built-in, and only the built-in table (`setMonitors` in
   `KSCrashC.c`) calls it. Everything else, `kscm_addPluginMonitor`, is a plugin.

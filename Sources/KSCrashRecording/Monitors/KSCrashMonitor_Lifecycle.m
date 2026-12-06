@@ -481,7 +481,7 @@ static void onUninstall(__unused void *context)
 // already determined its reason, so we can now carry forward counters.
 static void notifyRunContextReady(__unused void *context) { carryForwardFromPreviousRun(); }
 
-static void addContextualInfoToEvent(KSCrash_MonitorContext *eventContext, __unused void *context)
+static void willHandleEvent(KSCrash_MonitorContext *eventContext, __unused void *context)
 {
     bool isFatal = eventContext != NULL && kscexc_isLocallyFatal(eventContext->requirements);
     // For fatal events, write cleanExit and monitorHandlerRan before acquiring the
@@ -526,7 +526,7 @@ KSCrashMonitorAPI *kscm_lifecycle_getAPI(void)
         .init = monitorInit,
         .onInstall = onInstall,
         .onUninstall = onUninstall,
-        .addContextualInfoToEvent = addContextualInfoToEvent,
+        .willHandleEvent = willHandleEvent,
         .notifyRunContextReady = notifyRunContextReady,
         .createStitchedReport = kscm_lifecycle_createStitchedReport,
     };

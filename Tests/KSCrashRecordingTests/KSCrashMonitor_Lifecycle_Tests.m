@@ -570,7 +570,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     KSCrashMonitorAPI *api = kscm_lifecycle_getAPI();
     KSCrash_MonitorContext eventContext = { 0 };
     eventContext.requirements.isFatal = false;
-    api->addContextualInfoToEvent(&eventContext, api->context);
+    api->willHandleEvent(&eventContext, api->context);
 
     KSCrash_LifecycleData data = { 0 };
     XCTAssertTrue(readCurrentSidecar(&data));
@@ -588,7 +588,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     KSCrashMonitorAPI *api = kscm_lifecycle_getAPI();
     KSCrash_MonitorContext eventContext = { 0 };
     eventContext.requirements.isFatal = true;
-    api->addContextualInfoToEvent(&eventContext, api->context);
+    api->willHandleEvent(&eventContext, api->context);
 
     KSCrash_LifecycleData data = { 0 };
     XCTAssertTrue(readCurrentSidecar(&data));
@@ -609,7 +609,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     // run state must not be charged with the crash.
     eventContext.requirements.isFatal = true;
     eventContext.requirements.isRemoteSubject = true;
-    api->addContextualInfoToEvent(&eventContext, api->context);
+    api->willHandleEvent(&eventContext, api->context);
 
     KSCrash_LifecycleData data = { 0 };
     XCTAssertTrue(readCurrentSidecar(&data));
@@ -626,7 +626,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     KSCrash_MonitorContext eventContext = { 0 };
     eventContext.requirements.isFatal = true;
     eventContext.requirements.isCleanExit = true;
-    api->addContextualInfoToEvent(&eventContext, api->context);
+    api->willHandleEvent(&eventContext, api->context);
 
     KSCrash_LifecycleData data = { 0 };
     XCTAssertTrue(readCurrentSidecar(&data));
@@ -645,7 +645,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     KSCrash_MonitorContext eventContext = { 0 };
     eventContext.requirements.isFatal = true;
     eventContext.requirements.isCleanExit = false;
-    api->addContextualInfoToEvent(&eventContext, api->context);
+    api->willHandleEvent(&eventContext, api->context);
 
     KSCrash_LifecycleData data = { 0 };
     XCTAssertTrue(readCurrentSidecar(&data));
@@ -663,7 +663,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     KSCrash_MonitorContext eventContext = { 0 };
     eventContext.requirements.isFatal = true;
     eventContext.requirements.isCleanExit = false;
-    api->addContextualInfoToEvent(&eventContext, api->context);
+    api->willHandleEvent(&eventContext, api->context);
     kscm_lifecycle_testcode_transitionState(KSCrashAppTransitionStateExiting);
 
     KSCrash_LifecycleData data = { 0 };
@@ -681,7 +681,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     KSCrash_MonitorContext eventContext = { 0 };
     eventContext.requirements.isFatal = true;
     eventContext.requirements.isCleanExit = true;
-    api->addContextualInfoToEvent(&eventContext, api->context);
+    api->willHandleEvent(&eventContext, api->context);
     kscm_lifecycle_testcode_transitionState(KSCrashAppTransitionStateExiting);
 
     KSCrash_LifecycleData data = { 0 };
@@ -710,8 +710,8 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     [self enableMonitor];
     KSCrashMonitorAPI *api = kscm_lifecycle_getAPI();
 
-    // Should not crash — exercises the NULL guard in addContextualInfoToEvent
-    api->addContextualInfoToEvent(NULL, api->context);
+    // Should not crash — exercises the NULL guard in willHandleEvent
+    api->willHandleEvent(NULL, api->context);
 
     // Verify the monitor is still functional after the NULL call
     KSCrash_AppState state = kscrashstate_lifecycleAppState();

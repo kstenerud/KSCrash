@@ -92,7 +92,7 @@ enum TestInstall {
                 }
                 return true
             }
-            api.pointee.addContextualInfoToEvent = { _, _ in }
+            api.pointee.willHandleEvent = { _, _ in }
             api.pointee.notifyRunContextReady = { _ in
                 installTimeReportOutcome = kscrash_reportIdentity(
                     "com.kscrash.tests.install-time", "test", { _, _, _, _ in false }, nil)

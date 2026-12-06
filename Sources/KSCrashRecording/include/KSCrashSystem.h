@@ -57,7 +57,7 @@ struct KSCrash_MonitorContext;
 
 /** Monitor-table event hook: refreshes the run's free storage so a report
  *  carries the value from its own moment. Assign to a plugin table's
- *  addContextualInfoToEvent; safe in any handler context.
+ *  willHandleEvent; safe in any handler context.
  */
 void kscm_system_refreshFreeStorageAtEvent(struct KSCrash_MonitorContext *eventContext, void *context);
 

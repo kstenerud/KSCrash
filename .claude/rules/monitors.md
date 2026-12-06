@@ -144,7 +144,7 @@ counting a monitor running only once its `onInstall` has returned true and no lo
 `onUninstall` runs. Signal, MachException, CPPException and NSException never take their OS handler
 out to stop: it stays in place and passes on what reaches it.
 
-Inside a crash handler no plugin code runs except its `addContextualInfoToEvent`, which must
+Inside a crash handler no plugin code runs except its `willHandleEvent`, which must
 therefore be async-signal-safe C (for a Swift monitor, `unsafeCallbacks.willHandleEvent`).
 
 ### KSCrashMonitorFlagAsyncSafe

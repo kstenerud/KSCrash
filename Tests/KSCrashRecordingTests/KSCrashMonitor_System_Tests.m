@@ -444,9 +444,9 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     api->init(&callbacks, NULL);
     api->onInstall(NULL);
 
-    // Call addContextualInfoToEvent to trigger dynamic field update
+    // Call willHandleEvent to trigger dynamic field update
     KSCrash_MonitorContext context = { 0 };
-    api->addContextualInfoToEvent(&context, NULL);
+    api->willHandleEvent(&context, NULL);
 
     // Read the sidecar to check dynamic fields
     NSString *sidecarFile = [self.tempDir stringByAppendingPathComponent:@"System.ksscr"];
@@ -457,8 +457,8 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     close(fd);
 
     // freeMemory and usableMemory should be non-zero after update
-    XCTAssertGreaterThan(sc.freeMemory, 0ULL, @"freeMemory should be populated after addContextualInfoToEvent");
-    XCTAssertGreaterThan(sc.usableMemory, 0ULL, @"usableMemory should be populated after addContextualInfoToEvent");
+    XCTAssertGreaterThan(sc.freeMemory, 0ULL, @"freeMemory should be populated after willHandleEvent");
+    XCTAssertGreaterThan(sc.usableMemory, 0ULL, @"usableMemory should be populated after willHandleEvent");
 
     api->onUninstall(NULL);
 }
@@ -472,7 +472,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 
     // Update dynamic fields
     KSCrash_MonitorContext context = { 0 };
-    api->addContextualInfoToEvent(&context, NULL);
+    api->willHandleEvent(&context, NULL);
 
     api->onUninstall(NULL);
 

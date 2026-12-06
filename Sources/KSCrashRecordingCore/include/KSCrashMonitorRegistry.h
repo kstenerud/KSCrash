@@ -199,7 +199,7 @@ void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const char *monitor
 void kscmr_removeAllMonitors(KSCrashMonitorAPIList *monitorList);
 
 /**
- * Calls the `addContextualInfoToEvent` callback of every running monitor.
+ * Calls the `willHandleEvent` callback of every running monitor.
  *
  * Safe inside a crash handler: no monitor is asked whether it is running, since the system
  * holds that.
@@ -207,7 +207,7 @@ void kscmr_removeAllMonitors(KSCrashMonitorAPIList *monitorList);
  * @param monitorList The list of monitors to iterate.
  * @param ctx The monitor context to be populated with contextual information.
  */
-void kscmr_addContextualInfoToEvent(KSCrashMonitorAPIList *monitorList, struct KSCrash_MonitorContext *ctx);
+void kscmr_willHandleEvent(KSCrashMonitorAPIList *monitorList, struct KSCrash_MonitorContext *ctx);
 
 /**
  * Installs one registered monitor, outside kscmr_installMonitors.
