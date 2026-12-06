@@ -1028,7 +1028,7 @@ static atomic_int g_counter = 0;
  * recrash. Each probe needs its own thread: a second notify from a thread that already
  * holds a handler slot matches on the handler thread alone, whatever the offending
  * thread says. */
-- (BOOL)recrashSeenByWorkerNotifying:(thread_t)offendingThread fatal:(BOOL)isFatal
+- (BOOL)recrashSeenByWorkerNotifying:(thread_t)offendingThread fatal:(bool)isFatal
 {
     __block BOOL isRecrash = NO;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
