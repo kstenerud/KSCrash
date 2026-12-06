@@ -29,80 +29,40 @@ import KSCrashMonitorPlugins
 import KSCrashRecording
 import KSCrashSwiftCore
 
-/// The disk monitor: records total and free storage on reports.
-public enum DiskMonitor {
-    /// Register in `InstallConfiguration.plugins`. Storage sizes are recorded
-    /// when the monitor is installed and re-sampled periodically, and free
-    /// storage is refreshed at event time so a report carries the value from
-    /// its own moment.
-    public static func plugin() -> any MonitorPlugin { DiskMonitorPlugin() }
-}
+/// The disk monitor: records total and free storage on reports. Register
+/// `DiskMonitor.plugin()` in `InstallConfiguration.plugins`.
+///
+/// Storage sizes are recorded when the monitor is installed and re-sampled
+/// periodically, and free storage is refreshed at event time so a report
+/// carries the value from its own moment.
+public final class DiskMonitor: CrashMonitor, Sendable {
+    public static let id = "DiscSpace"
 
-private final class DiskMonitorPlugin: MonitorPlugin, @unchecked Sendable {
-    // Written once by strdup and never mutated or freed, so sharing the
-    // pointer across threads is safe even though the type is not Sendable.
-    nonisolated(unsafe) private static let monitorID: UnsafePointer<CChar> = UnsafePointer(strdup("DiscSpace")!)
+    private let poller = UnfairLock<Poller?>(nil)
 
-    let api: UnsafeMutablePointer<KSCrashMonitorAPI>
+    public init(host: MonitorHost<Void>, configuration: Void) {}
 
-    private struct State {
-        var poller: Poller?
-    }
-    private let state = UnfairLock(State())
-
-    /// Set between install and uninstall, for the poller: a fire already in
-    /// flight when the poller is stopped checks it and does nothing.
-    private let isRunning = AtomicFlag()
-
-    init() {
-        api = .allocate(capacity: 1)
-        api.initialize(to: KSCrashMonitorAPI())
-        api.pointee.monitorId = DiskMonitorPlugin.monitorID
-        api.pointee.flags = .plugin
-        api.pointee.onInstall = { context in
-            context.map { DiskMonitorPlugin.from($0).install() } ?? false
-        }
-        api.pointee.onUninstall = { context in
-            context.map { DiskMonitorPlugin.from($0).uninstall() }
-        }
-        // Runs inside the crash handler, so it is C.
-        api.pointee.addContextualInfoToEvent = kscm_system_refreshFreeStorageAtEvent
-        api.pointee.context = Unmanaged.passUnretained(self).toOpaque()
+    /// The free-storage refresh runs inside the crash handler, so it is C.
+    public var unsafeCallbacks: UnsafeMonitorCallbacks {
+        UnsafeMonitorCallbacks(willHandleEvent: kscm_system_refreshFreeStorageAtEvent)
     }
 
-    deinit {
-        api.deinitialize(count: 1)
-        api.deallocate()
-    }
-
-    private static func from(_ context: UnsafeMutableRawPointer) -> DiskMonitorPlugin {
-        Unmanaged<DiskMonitorPlugin>.fromOpaque(context).takeUnretainedValue()
-    }
-
-    private func install() -> Bool {
-        state.withLock { state in
-            guard !isRunning.value else { return }
-            isRunning.value = true
+    public func install() -> Bool {
+        Self.record()
+        let started = Poller(every: 60, queue: DispatchQueue(label: "com.kscrash.diskmonitor", qos: .utility)) {
             Self.record()
-            // The guard covers a fire already in flight when the poller is
-            // stopped by an uninstall.
-            let poller = Poller(every: 60, queue: DispatchQueue(label: "com.kscrash.diskmonitor", qos: .utility)) {
-                [weak self] in
-                guard let self, self.isRunning.value else { return }
-                Self.record()
-            }
-            poller?.start()
-            state.poller = poller
         }
+        started?.start()
+        poller.withLock { $0 = started }
         return true
     }
 
-    private func uninstall() {
-        state.withLock { state in
-            guard isRunning.value else { return }
-            isRunning.value = false
-            state.poller?.stop()
-            state.poller = nil
+    // Stopping the poller ends every later fire. One already running finishes, and is left to:
+    // all it does is record the sizes once more, which is safe at any time.
+    public func uninstall() {
+        poller.withLock { poller in
+            poller?.stop()
+            poller = nil
         }
     }
 
