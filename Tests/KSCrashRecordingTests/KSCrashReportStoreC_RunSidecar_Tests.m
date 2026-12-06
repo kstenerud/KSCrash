@@ -54,8 +54,6 @@ static bool lifecycleSummarySidecarPath(const char *runID, const char *extension
 
 #pragma mark - Test monitor stitch callback
 
-static const char *testMonitorId(__unused void *context) { return "TestStitchMonitor"; }
-
 // Reads the sidecar file as UTF-8 text and inserts it under "test_stitch" in the report.
 static CFDictionaryRef testStitchReport(CFDictionaryRef reportDict, const char *sidecarPath, KSCrashSidecarScope scope,
                                         __unused void *context)
@@ -89,9 +87,6 @@ static CFDictionaryRef testStitchReport(CFDictionaryRef reportDict, const char *
 extern void kscrash_testcode_setRunID(const char *runID);
 #pragma mark - Test monitors for stitch ordering
 
-static const char *orderMonitorAId(__unused void *context) { return "OrderMonitorA"; }
-static const char *orderMonitorBId(__unused void *context) { return "OrderMonitorB"; }
-
 // Writes its sidecar's contents under a shared "ordered" key, so whichever monitor stitches last wins.
 static CFDictionaryRef orderedStitchReport(CFDictionaryRef reportDict, const char *sidecarPath,
                                            KSCrashSidecarScope scope, __unused void *context)
@@ -120,8 +115,6 @@ static CFDictionaryRef orderedStitchReport(CFDictionaryRef reportDict, const cha
 
 #pragma mark - Final-pass test monitor
 
-static const char *finalPassMonitorId(__unused void *context) { return "FinalPassMonitor"; }
-
 // Marks the report when the final pass reaches it; retains-and-returns for sidecar scopes.
 static CFDictionaryRef finalPassStitchReport(CFDictionaryRef reportDict, const char *sidecarPath,
                                              KSCrashSidecarScope scope, __unused void *context)
@@ -143,8 +136,6 @@ static CFDictionaryRef finalPassStitchReport(CFDictionaryRef reportDict, const c
 }
 
 #pragma mark - Throwing test monitor
-
-static const char *throwingMonitorId(__unused void *context) { return "ThrowingTestMonitor"; }
 
 // Simulates a broken plugin stitcher: throws no matter the scope.
 static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict, __unused const char *sidecarPath,
@@ -778,8 +769,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
 - (KSCrashMonitorAPI)makeTestStitchMonitorAPI
 {
     KSCrashMonitorAPI api = {};
-    kscma_initAPI(&api);
-    api.monitorId = testMonitorId;
+    api.monitorId = "TestStitchMonitor";
     api.createStitchedReport = testStitchReport;
     return api;
 }
@@ -802,7 +792,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded[@"test_stitch"], @"hello from sidecar");
 
-    monitortest_remove(api.monitorId(api.context));
+    monitortest_remove(api.monitorId);
 }
 
 - (void)testThrowingStitchCallbackIsContainedAndDoesNotPoisonTheStore
@@ -810,8 +800,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testThrowingStitch"];
 
     KSCrashMonitorAPI api = {};
-    kscma_initAPI(&api);
-    api.monitorId = throwingMonitorId;
+    api.monitorId = "ThrowingTestMonitor";
     api.createStitchedReport = throwingStitchReport;
     monitortest_addPlugin(&api);
 
@@ -829,7 +818,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSString *path = [NSString stringWithFormat:@"%s/00000000000000000001-%@.json", _storeConfig.reportsPath, reportID];
     XCTAssertFalse(kscrs_finalizeReport(path.UTF8String, reportID.UTF8String));
 
-    monitortest_remove(api.monitorId(api.context));
+    monitortest_remove(api.monitorId);
 
     // The regression this pins: an exception unwinding through the walk used to leave the
     // store mutex locked, so this next call deadlocked forever.
@@ -841,8 +830,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testFinalPass"];
 
     KSCrashMonitorAPI api = {};
-    kscma_initAPI(&api);
-    api.monitorId = finalPassMonitorId;
+    api.monitorId = "FinalPassMonitor";
     api.createStitchedReport = finalPassStitchReport;
     monitortest_addPlugin(&api);
 
@@ -856,7 +844,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     XCTAssertEqualObjects(decoded[@"final_pass"], @YES, @"the final pass must run on read");
     XCTAssertEqualObjects(decoded[@"final_pass_sidecar_path"], @"null", @"the final pass has no sidecar file");
 
-    monitortest_remove(api.monitorId(api.context));
+    monitortest_remove(api.monitorId);
 }
 
 // The store must reach session stitching even when there is no Lifecycle file to enumerate.
@@ -955,12 +943,10 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testStitchPriorityOrder"];
 
     KSCrashMonitorAPI apiA = {};
-    kscma_initAPI(&apiA);
-    apiA.monitorId = orderMonitorAId;
+    apiA.monitorId = "OrderMonitorA";
     apiA.createStitchedReport = orderedStitchReport;
     KSCrashMonitorAPI apiB = {};
-    kscma_initAPI(&apiB);
-    apiB.monitorId = orderMonitorBId;
+    apiB.monitorId = "OrderMonitorB";
     apiB.createStitchedReport = orderedStitchReport;
 
     NSString *runId = [[NSUUID UUID] UUIDString];
@@ -977,8 +963,8 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSData *data = [NSData dataWithBytesNoCopy:raw length:strlen(raw) freeWhenDone:YES];
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded[@"ordered"], @"from-B");
-    monitortest_remove(apiA.monitorId(apiA.context));
-    monitortest_remove(apiB.monitorId(apiB.context));
+    monitortest_remove(apiA.monitorId);
+    monitortest_remove(apiB.monitorId);
 
     // Flip the priorities: A now wins, proving the order follows priority, not registration or the
     // directory listing.
@@ -991,8 +977,8 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSData *data2 = [NSData dataWithBytesNoCopy:raw2 length:strlen(raw2) freeWhenDone:YES];
     NSDictionary *decoded2 = [KSJSONCodec decode:data2 options:KSJSONDecodeOptionNone error:nil];
     XCTAssertEqualObjects(decoded2[@"ordered"], @"from-A");
-    monitortest_remove(apiA.monitorId(apiA.context));
-    monitortest_remove(apiB.monitorId(apiB.context));
+    monitortest_remove(apiA.monitorId);
+    monitortest_remove(apiB.monitorId);
 }
 
 - (void)testRunSidecarNotStitchedWhenNoMatchingSidecar
@@ -1013,7 +999,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
     XCTAssertNil(decoded[@"test_stitch"]);
 
-    monitortest_remove(api.monitorId(api.context));
+    monitortest_remove(api.monitorId);
 }
 
 - (void)testRunSidecarNotStitchedWithoutRegisteredMonitor
@@ -1058,7 +1044,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     XCTAssertEqualObjects(decoded1[@"test_stitch"], @"shared data");
     XCTAssertEqualObjects(decoded2[@"test_stitch"], @"shared data");
 
-    monitortest_remove(api.monitorId(api.context));
+    monitortest_remove(api.monitorId);
 }
 
 - (NSString *)writeLargeReportWithRunId:(NSString *)runId reportKeyEarly:(BOOL)reportKeyEarly

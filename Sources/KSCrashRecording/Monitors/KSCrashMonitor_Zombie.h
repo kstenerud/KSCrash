@@ -57,6 +57,9 @@ extern "C" {
  */
 const char *kszombie_className(const void *object);
 
+/** The monitor's id. */
+#define KSCrashMonitorID_Zombie "Zombie"
+
 /** Access the Monitor API.
  */
 KSCrashMonitorAPI *kscm_zombie_getAPI(void);

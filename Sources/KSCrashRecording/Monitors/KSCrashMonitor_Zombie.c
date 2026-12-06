@@ -193,8 +193,6 @@ const char *kszombie_className(const void *object)
     return NULL;
 }
 
-static const char *monitorId(__unused void *context) { return "Zombie"; }
-
 static bool onInstall(__unused void *context) { return startRecording(); }
 
 static void onUninstall(__unused void *context)
@@ -217,12 +215,11 @@ static void addContextualInfoToEvent(KSCrash_MonitorContext *eventContext, __unu
 
 KSCrashMonitorAPI *kscm_zombie_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.monitorId = monitorId;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-        api.addContextualInfoToEvent = addContextualInfoToEvent;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_Zombie,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+        .addContextualInfoToEvent = addContextualInfoToEvent,
+    };
     return &api;
 }

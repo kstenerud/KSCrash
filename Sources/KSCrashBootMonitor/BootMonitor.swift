@@ -47,11 +47,8 @@ final class BootMonitorPlugin: MonitorPlugin, @unchecked Sendable {
     init() {
         api = .allocate(capacity: 1)
         api.initialize(to: KSCrashMonitorAPI())
-        // Fill every slot with the core's defaults; the core calls slots
-        // without NULL checks.
-        kscma_initAPI(api)
-        api.pointee.monitorId = { _ in BootMonitorPlugin.monitorID }
-        api.pointee.monitorFlags = { _ in MonitorFlags.plugin }
+        api.pointee.monitorId = BootMonitorPlugin.monitorID
+        api.pointee.flags = .plugin
         // Step 2 of the install sequence, before RunContext init: reboot
         // detection compares this run's boot time against the previous run's.
         api.pointee.notifyAllMonitorsInstalled = { _ in

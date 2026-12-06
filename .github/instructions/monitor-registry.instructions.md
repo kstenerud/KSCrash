@@ -40,14 +40,42 @@ them. When a decision changes or a new one is made, it is recorded here.
   what lets a monitor's callbacks run on the crash path at all. Limiting the
   crash path to async-safe monitors would stop Lifecycle recording `cleanExit`
   for a crash.
-- **The system asks a monitor about itself once, when it is added.** Each entry
-  holds its own copy of the monitor's table, its id (a fixed char array) and its
-  flags, plus its kind and whether it is running. Nothing calls
-  `monitorId` or `monitorFlags` on a registered monitor again: lookups, the install
-  pass, the crash path and the store's stitch walk (`KSCrashStitchableMonitor`)
-  all read the copy. The places that still call a table directly only ever reach
-  a built-in's static C table (install's reserved-id check,
-  `isCrashOfMonitorType`), or are the monitor describing its own event
+- **A monitor describes itself with data, and the system copies it once, when
+  the monitor is added.** The table's `monitorId` and `flags` are fields, not
+  callbacks, so learning who a monitor is runs none of its code. Each entry
+  holds its own copy of the table, with the id copied into the entry's own
+  array and the copy's `monitorId` pointed at that array, plus its kind and
+  whether it is running. So nothing a monitor does to its table after the add
+  has any effect, and the id's string need not outlive the add. Lookups, the
+  install pass, the crash path and the store's stitch walk
+  (`KSCrashStitchableMonitor`, whose table copy carries no id pointer, since
+  the walk sorts and copies those and the id is the array beside it) all read
+  the copy. Rejected: id and flags as callbacks the registry calls once, which
+  is what this replaces: "asked once" was a rule each caller had to keep, where
+  a field leaves nothing to ask.
+- **Only the id is required, and there is no default table.** A table used to
+  start as a copy of a default one whose every slot was a no-op and whose id
+  was the placeholder "unset" (`kscma_initAPI`), so a slot a monitor forgot was
+  a no-op that hid the mistake, and the system could not tell a monitor with no
+  event hook from one that had left it out. Now a monitor writes its own table,
+  a constant one for every built-in, and a slot it leaves NULL is a callback it
+  does not have: the system checks before each call. A table without an id, or
+  with one too long to hold whole, is refused at the add (`kscma_hasUsableId`),
+  and Swift validation refuses it before that. "unset" is no longer special.
+  Rejected: requiring `init` and the install hook, which four built-ins and
+  most test monitors have no use for.
+- **A monitor that cannot exist on a platform is not compiled there.** Signal
+  and MachException sit wholly inside `KSCRASH_HAS_SIGNAL` and
+  `KSCRASH_HAS_MACH`, getter and header declaration included, and the built-in
+  table lists them under the same conditions. Before, each returned an empty
+  table there.
+- **Code that asks which monitor an event came from compares ids.** The report
+  writer matches the event's id against each built-in's id constant
+  (`KSCrashMonitorID_*`, declared in the monitor's header, outside any platform
+  condition), and reaches for no monitor's table: a report can come from a
+  monitor this platform or this install does not have. The install's
+  reserved-id check reads the `monitorId` field of the built-in tables. A
+  monitor stamps its own event from its own table
   (`kscm_fillMonitorContext`).
 - **Entries live by value in static memory, with no lock and no heap.** An entry
   is claimed with a CAS on its `state`, filled in, and only then marked live; a
@@ -62,7 +90,7 @@ them. When a decision changes or a new one is made, it is recorded here.
   the add every call names a monitor by its id: `kscm_isMonitorRunning`,
   `kscm_getMonitor`, and the test seams that remove, install or uninstall one. Only the
   adds take a table, because the table is what gets copied in. A monitor without
-  a real id (NULL, empty, or the unset placeholder) cannot be added, and any add
+  an id (NULL or empty) cannot be added, and any add
   under an id already registered is refused and asserts in debug, including the
   same monitor added twice. Rejected: matching tables by `context` plus
   `monitorId` function, which stood in for the pointer equality the registry
@@ -408,9 +436,3 @@ them. When a decision changes or a new one is made, it is recorded here.
 - **Recording an install failure on the run summary is on hold.** The failure
   reaches the app through the error the install throws (see "The install's
   error carries what the failing step knew").
-- **The default table goes, with the monitor-base refactor.** `kscma_initAPI`
-  fills every slot a monitor left NULL with a no-op, and its id callback answers
-  the "unset" placeholder. Without it, every monitor fills in its own table, so a
-  slot it forgot is a NULL the add refuses rather than a no-op that hides the
-  mistake. It changes every built-in and C plugin table, the same tables the
-  refactor reshapes.

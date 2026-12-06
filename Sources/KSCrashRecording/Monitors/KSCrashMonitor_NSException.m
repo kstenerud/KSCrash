@@ -233,10 +233,6 @@ static void onUninstall(__unused void *context)
     g_state.isRunning = false;
 }
 
-static const char *monitorId(__unused void *context) { return "NSException"; }
-
-static KSCrashMonitorFlag monitorFlags(__unused void *context) { return KSCrashMonitorFlagNone; }
-
 static void init(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context)
 {
     g_state.callbacks = *callbacks;
@@ -244,14 +240,12 @@ static void init(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *co
 
 KSCrashMonitorAPI *kscm_nsexception_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.init = init;
-        api.monitorId = monitorId;
-        api.monitorFlags = monitorFlags;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_NSException,
+        .init = init,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+    };
     return &api;
 }
 

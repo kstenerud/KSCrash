@@ -114,6 +114,9 @@ _Static_assert(sizeof(KSCrash_SystemData) == 2992, "KSCrash_SystemData size chan
 #pragma mark - API -
 // ============================================================================
 
+/** The monitor's id. */
+#define KSCrashMonitorID_System "System"
+
 /** Access the Monitor API. */
 KSCrashMonitorAPI *kscm_system_getAPI(void);
 

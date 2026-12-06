@@ -491,7 +491,9 @@ bool kscm_addPluginMonitor(const KSCrashMonitorAPI *api)
 {
     init();
     if (kscmr_addPluginMonitor(&g_state.monitors, api)) {
-        api->init(&g_exceptionCallbacks, api->context);
+        if (api->init != NULL) {
+            api->init(&g_exceptionCallbacks, api->context);
+        }
         return true;
     }
     return false;
@@ -501,7 +503,9 @@ bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api)
 {
     init();
     if (kscmr_addBuiltInMonitor(&g_state.monitors, api)) {
-        api->init(&g_exceptionCallbacks, api->context);
+        if (api->init != NULL) {
+            api->init(&g_exceptionCallbacks, api->context);
+        }
         return true;
     }
     return false;

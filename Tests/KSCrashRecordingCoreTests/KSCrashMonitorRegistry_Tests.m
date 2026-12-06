@@ -52,23 +52,6 @@ static void dummyInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused voi
     dummyExceptionHandlerCallbacks = *callbacks;
 }
 
-static int g_dummyMonitorIdCalls = 0;
-static const char *dummyMonitorId(__unused void *context)
-{
-    g_dummyMonitorIdCalls++;
-    return "Dummy Monitor";
-}
-static const char *newMonitorId(__unused void *context) { return "New Monitor"; }
-
-// How often the registry asked the first monitor anything, to show what a crash handler skips.
-static int g_dummyMonitorFlagsCalls = 0;
-
-static KSCrashMonitorFlag dummyMonitorFlags(__unused void *context)
-{
-    g_dummyMonitorFlagsCalls++;
-    return KSCrashMonitorFlagAsyncSafe;
-}
-
 static int g_dummyInstallCalls = 0;
 static int g_dummyUninstallCalls = 0;
 static bool dummyOnInstall(__unused void *context)
@@ -104,8 +87,6 @@ static void secondDummyInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unus
     secondDummyExceptionHandlerCallbacks = *callbacks;
 }
 
-static const char *secondDummyMonitorId(__unused void *context) { return "Second Dummy Monitor"; }
-
 static bool g_secondDummyRunning = false;
 // static const char *const g_secondEventID = "SecondEventID";
 
@@ -117,10 +98,6 @@ static bool secondDummyOnInstall(__unused void *context)
 static void secondDummyOnUninstall(__unused void *context) { g_secondDummyRunning = false; }
 
 // Uses only AsyncSafe (no DebuggerUnsafe) so the test works under a debugger too.
-static KSCrashMonitorFlag combinedMonitorFlags(__unused void *context)
-{
-    return KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagPlugin;
-}
 
 static KSCrashMonitorAPI g_dummyMonitor = {};
 static KSCrashMonitorAPI g_secondDummyMonitor = {};
@@ -134,27 +111,23 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     memset(&g_dummyMonitor, 0, sizeof(g_dummyMonitor));
     free((void *)g_copiedEventID);
     g_copiedEventID = NULL;
-    kscma_initAPI(&g_dummyMonitor);
     g_dummyMonitor.init = dummyInit;
-    g_dummyMonitor.monitorId = dummyMonitorId;
-    g_dummyMonitor.monitorFlags = dummyMonitorFlags;
+    g_dummyMonitor.monitorId = "Dummy Monitor";
+    g_dummyMonitor.flags = KSCrashMonitorFlagAsyncSafe;
     g_dummyMonitor.onInstall = dummyOnInstall;
     g_dummyMonitor.onUninstall = dummyOnUninstall;
     g_dummyMonitor.addContextualInfoToEvent = dummyAddContextualInfoToEvent;
     g_dummyMonitor.notifyAllMonitorsInstalled = dummyNotifyAllMonitorsInstalled;
     g_dummyMonitor.notifyRunContextReady = dummyNotifyRunContextReady;
     g_dummyRunning = false;
-    g_dummyMonitorFlagsCalls = 0;
-    g_dummyMonitorIdCalls = 0;
     g_dummyInstallCalls = 0;
     g_dummyUninstallCalls = 0;
     g_dummyAllMonitorsInstalled = false;
     g_dummyRunContextReady = false;
     // Second monitor
     memset(&g_secondDummyMonitor, 0, sizeof(g_secondDummyMonitor));
-    kscma_initAPI(&g_secondDummyMonitor);
     g_secondDummyMonitor.init = secondDummyInit;
-    g_secondDummyMonitor.monitorId = secondDummyMonitorId;
+    g_secondDummyMonitor.monitorId = "Second Dummy Monitor";
     g_secondDummyMonitor.onInstall = secondDummyOnInstall;
     g_secondDummyMonitor.onUninstall = secondDummyOnUninstall;
     g_secondDummyRunning = false;
@@ -336,7 +309,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     KSCrashMonitorAPI newMonitor = g_dummyMonitor;
-    newMonitor.monitorId = newMonitorId;  // Set monitorId as a function pointer
+    newMonitor.monitorId = "New Monitor";  // Set monitorId as a function pointer
 
     kscmr_removeMonitor(&list, "New Monitor");  // Remove without adding
     kscmr_installMonitors(&list);
@@ -472,7 +445,7 @@ static bool addsAnotherMonitorOnInstall(__unused void *context)
     XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
 
     const KSCrashMonitorAPI *result = kscmr_getMonitor(&list, "Dummy Monitor");
-    XCTAssertTrue(result != NULL && result->monitorId == g_dummyMonitor.monitorId,
+    XCTAssertTrue(result != NULL && strcmp(result->monitorId, g_dummyMonitor.monitorId) == 0,
                   @"Should return the correct monitor.");
 }
 
@@ -516,9 +489,9 @@ static bool addsAnotherMonitorOnInstall(__unused void *context)
     const KSCrashMonitorAPI *result1 = kscmr_getMonitor(&list, "Dummy Monitor");
     const KSCrashMonitorAPI *result2 = kscmr_getMonitor(&list, "Second Dummy Monitor");
 
-    XCTAssertTrue(result1 != NULL && result1->monitorId == g_dummyMonitor.monitorId,
+    XCTAssertTrue(result1 != NULL && strcmp(result1->monitorId, g_dummyMonitor.monitorId) == 0,
                   @"Should return the first monitor.");
-    XCTAssertTrue(result2 != NULL && result2->monitorId == g_secondDummyMonitor.monitorId,
+    XCTAssertTrue(result2 != NULL && strcmp(result2->monitorId, g_secondDummyMonitor.monitorId) == 0,
                   @"Should return the second monitor.");
 }
 
@@ -529,7 +502,7 @@ static bool addsAnotherMonitorOnInstall(__unused void *context)
     XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor), @"Monitor should be successfully added.");
 
     const KSCrashMonitorAPI *resultBefore = kscmr_getMonitor(&list, "Dummy Monitor");
-    XCTAssertTrue(resultBefore != NULL && resultBefore->monitorId == g_dummyMonitor.monitorId,
+    XCTAssertTrue(resultBefore != NULL && strcmp(resultBefore->monitorId, g_dummyMonitor.monitorId) == 0,
                   @"Should find monitor before removal.");
 
     kscmr_removeMonitor(&list, "Dummy Monitor");
@@ -594,7 +567,7 @@ static bool addsAnotherMonitorOnInstall(__unused void *context)
 {
     // A monitor with multiple flags including AsyncSafe should still not be running
     KSCrashMonitorAPI combinedMonitor = g_dummyMonitor;
-    combinedMonitor.monitorFlags = combinedMonitorFlags;
+    combinedMonitor.flags = KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagPlugin;
 
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
@@ -608,18 +581,15 @@ static bool addsAnotherMonitorOnInstall(__unused void *context)
 
 - (void)testUninstallAsyncSafeMonitorsSkipsPluginsWithoutAskingThem
 {
-    // A plugin declaring AsyncSafe is still a plugin: inside a crash handler its flags are not
-    // read, because reading them runs its code.
+    // A plugin declaring AsyncSafe is still a plugin: a crash handler stops only built-ins.
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     kscmr_addPluginMonitor(&list, &g_dummyMonitor);
     kscmr_installMonitors(&list);
     XCTAssertTrue(g_dummyRunning);
-    g_dummyMonitorFlagsCalls = 0;
 
     kscmr_uninstallAsyncSafeMonitors(&list);
-    XCTAssertTrue(g_dummyRunning, @"A plugin is never disabled from inside a crash handler.");
-    XCTAssertEqual(g_dummyMonitorFlagsCalls, 0, @"A plugin's flags are never read inside a crash handler.");
+    XCTAssertTrue(g_dummyRunning, @"A plugin is never uninstalled from inside a crash handler.");
 }
 
 - (void)testUninstallAsyncSafeMonitorsIdempotent
@@ -652,21 +622,30 @@ static void addContextualInfo(KSCrashMonitorAPIList *list, KSCrash_ExceptionHand
     g_copiedEventID = strdup(context.eventID);
 }
 
-- (void)testIdAndFlagsAreAskedOnceWhenAdded
+- (void)testIdAndFlagsAreCopiedWhenAdded
 {
+    // The system works from its own copy, so what the monitor does to its table afterwards
+    // changes nothing, and the id need not outlive the add.
+    char idStorage[] = "Dummy Monitor";
+    g_dummyMonitor.monitorId = idStorage;
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
-    kscmr_addPluginMonitor(&list, &g_dummyMonitor);
-    XCTAssertEqual(g_dummyMonitorIdCalls, 1);
-    XCTAssertEqual(g_dummyMonitorFlagsCalls, 1);
+    kscmr_addBuiltInMonitor(&list, &g_dummyMonitor);
 
+    memset(idStorage, 'x', sizeof(idStorage) - 1);
+    g_dummyMonitor.monitorId = "Renamed";
+    g_dummyMonitor.flags = KSCrashMonitorFlagNone;
+
+    const KSCrashMonitorAPI *registered = kscmr_getMonitor(&list, "Dummy Monitor");
+    XCTAssertTrue(registered != NULL);
+    XCTAssertEqual(strcmp(registered->monitorId, "Dummy Monitor"), 0);
+    XCTAssertTrue(registered->monitorId == list.entries[0].monitorId, @"The copy names itself by its own storage.");
+    XCTAssertTrue(kscmr_getMonitor(&list, "Renamed") == NULL);
+
+    // Still async-safe to the system: a crash handler stops it.
     kscmr_installMonitors(&list);
-    XCTAssertTrue(kscmr_getMonitor(&list, "Dummy Monitor") != NULL);
-    kscmr_installMonitor(&list, "Dummy Monitor");
     kscmr_uninstallAsyncSafeMonitors(&list);
-    kscmr_uninstallAllMonitors(&list);
-    XCTAssertEqual(g_dummyMonitorIdCalls, 1, @"The id is never asked again.");
-    XCTAssertEqual(g_dummyMonitorFlagsCalls, 1, @"The flags are never asked again.");
+    XCTAssertFalse(kscmr_isMonitorRunning(&list, "Dummy Monitor"));
 }
 
 - (void)testTheSystemHoldsWhetherAPluginIsRunning
@@ -823,35 +802,28 @@ static void onUninstallAddingAMonitor(__unused void *context)
     XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_secondDummyMonitor), @"Once it ends, changes go through.");
 }
 
-static const char *tooLongMonitorId(__unused void *context)
-{
-    return "A-monitor-id-that-runs-past-the-sixty-four-bytes-the-registry-keeps";
-}
+static const char *const kTooLongMonitorId = "A-monitor-id-that-runs-past-the-sixty-four-bytes-the-registry-keeps";
 
 - (void)testAnIdTooLongToKeepWholeIsRefused
 {
-    g_dummyMonitor.monitorId = tooLongMonitorId;
+    g_dummyMonitor.monitorId = kTooLongMonitorId;
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     XCTAssertFalse(kscmr_addPluginMonitor(&list, &g_dummyMonitor));
-    XCTAssertTrue(kscmr_getMonitor(&list, tooLongMonitorId(NULL)) == NULL);
+    XCTAssertTrue(kscmr_getMonitor(&list, kTooLongMonitorId) == NULL);
 }
-
-static const char *nullMonitorId(__unused void *context) { return NULL; }
-static const char *emptyMonitorId(__unused void *context) { return ""; }
 
 - (void)testAMonitorWithoutAnIdIsRefused
 {
     // Every call after the add names the monitor by its id, so one without an id could never
-    // be enabled, asked about or removed.
+    // be installed, asked about or removed.
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     KSCrashMonitorAPI unset = {};
-    kscma_initAPI(&unset);
-    XCTAssertFalse(kscmr_addPluginMonitor(&list, &unset), @"The default placeholder is not an id.");
-    g_dummyMonitor.monitorId = nullMonitorId;
+    XCTAssertFalse(kscmr_addPluginMonitor(&list, &unset), @"A table that sets nothing has no id.");
+    g_dummyMonitor.monitorId = NULL;
     XCTAssertFalse(kscmr_addPluginMonitor(&list, &g_dummyMonitor));
-    g_dummyMonitor.monitorId = emptyMonitorId;
+    g_dummyMonitor.monitorId = "";
     XCTAssertFalse(kscmr_addPluginMonitor(&list, &g_dummyMonitor));
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         XCTAssertEqual(list.entries[i].state, KSCrashMonitorEntryFree);

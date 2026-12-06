@@ -51,7 +51,7 @@ extern void kscrash_testcode_onExceptionEvent(struct KSCrash_MonitorContext *mon
     context.offendingMachineContext = &machineContext;
     context.registersAreValid = true;
     context.omitBinaryImages = true;
-    context.monitorId = kscm_machexception_getAPI()->monitorId(NULL);
+    context.monitorId = KSCrashMonitorID_MachException;
     context.mach.type = EXC_BAD_ACCESS;
     context.signal.signum = SIGBUS;
     context.requirements.shouldWriteReport = true;

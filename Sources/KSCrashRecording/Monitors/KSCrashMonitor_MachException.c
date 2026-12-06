@@ -551,13 +551,6 @@ static void setHandler(void)
 #pragma mark - API -
 // ============================================================================
 
-static const char *monitorId(__unused void *context) { return "MachException"; }
-
-static KSCrashMonitorFlag monitorFlags(__unused void *context)
-{
-    return KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagDebuggerUnsafe;
-}
-
 static bool onInstall(__unused void *context)
 {
     // Running before the handler goes in, so the handler deals with an event from its first
@@ -584,20 +577,17 @@ static void init(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *co
     g_state.callbacks = *callbacks;
 }
 
-#endif
-
 KSCrashMonitorAPI *kscm_machexception_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-#if KSCRASH_HAS_MACH
-        api.init = init;
-        api.monitorId = monitorId;
-        api.monitorFlags = monitorFlags;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-        api.addContextualInfoToEvent = addContextualInfoToEvent;
-#endif
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_MachException,
+        .flags = KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagDebuggerUnsafe,
+        .init = init,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+        .addContextualInfoToEvent = addContextualInfoToEvent,
+    };
     return &api;
 }
+
+#endif /* KSCRASH_HAS_MACH */

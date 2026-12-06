@@ -543,8 +543,6 @@ void kscm_system_refreshFreeStorageAtEvent(struct KSCrash_MonitorContext *eventC
     ks_spinlock_unlock(&g_systemDataLock);
 }
 
-static const char *monitorId(__unused void *context) { return "System"; }
-
 static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context)
 {
     g_callbacks = *callbacks;
@@ -649,15 +647,14 @@ bool kscm_system_getSystemDataForRunID(const char *runID, KSCrash_SystemData *ou
 
 KSCrashMonitorAPI *kscm_system_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.init = monitorInit;
-        api.monitorId = monitorId;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-        api.addContextualInfoToEvent = addContextualInfoToEvent;
-        api.createStitchedReport = kscm_system_createStitchedReport;
-        api.priority = KSCrashStitchPrioritySystem;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_System,
+        .priority = KSCrashStitchPrioritySystem,
+        .init = monitorInit,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+        .addContextualInfoToEvent = addContextualInfoToEvent,
+        .createStitchedReport = kscm_system_createStitchedReport,
+    };
     return &api;
 }
