@@ -64,8 +64,11 @@ final class ProfileReportTests: XCTestCase {
         XCTAssertEqual(section.id, profile.id.uuidString)
         XCTAssertEqual(section.truncatedCount, profile.truncatedSampleCount)
         XCTAssertEqual(section.threads.first?.samples.count, profile.samples.count)
-        XCTAssertFalse(profile.samples.isEmpty, "the profile sampled this thread while it spun")
-        XCTAssertFalse(section.frames.isEmpty)
+        // watchOS does not support backtrace capture, so a profile there holds no samples.
+        #if !os(watchOS)
+            XCTAssertFalse(profile.samples.isEmpty, "the profile sampled this thread while it spun")
+            XCTAssertFalse(section.frames.isEmpty)
+        #endif
     }
 
     func test_aProfileReportIsAboutThisProcessAndIsStitchedWhenWritten() throws {

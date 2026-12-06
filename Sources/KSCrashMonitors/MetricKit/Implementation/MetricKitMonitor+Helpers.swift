@@ -36,6 +36,8 @@ let metricKitLog = OSLog(subsystem: "com.kscrash", category: "MetricKit")
 
 extension ReportWriterID {
     /// The id MetricKit's reports carry.
+    @available(tvOS, unavailable)
+    @available(watchOS, unavailable)
     static let metricKit = ReportWriterID(MetricKitMonitor.id)
 }
 
@@ -49,6 +51,8 @@ extension ReportWriterID {
 /// a moment within a run that kept going, so its last-moment sidecar does not align: pass `true`.
 ///
 /// - Returns: The stored report's id, or nil when it could not be written.
+@available(tvOS, unavailable)
+@available(watchOS, unavailable)
 func storeMetricKitReport(
     crash: Report.Crash,
     binaryImages: [BinaryImage],

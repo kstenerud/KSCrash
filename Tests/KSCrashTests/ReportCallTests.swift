@@ -180,7 +180,8 @@ final class ReportCallTests: XCTestCase {
 
     func test_aBuiltInMonitorsIDIsRefused() throws {
         for capture in [ReportCapture.snapshot(), .identity] {
-            XCTAssertThrowsError(try KSCrash.shared.report(kind, id: "Signal", capturing: capture) { _ in }) {
+            // A monitor every platform has: Signal and MachException are not there on some.
+            XCTAssertThrowsError(try KSCrash.shared.report(kind, id: "System", capturing: capture) { _ in }) {
                 XCTAssertEqual($0 as? ReportError, .invalidArgument)
             }
             XCTAssertThrowsError(try KSCrash.shared.report(kind, id: "", capturing: capture) { _ in }) {
