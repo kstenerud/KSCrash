@@ -85,6 +85,18 @@ them. When a decision changes or a new one is made, it is recorded here.
   only gets them by being added. Rejected: reading the monitor's own table, as
   before, which was the last place the system took a monitor's word about
   itself after the add.
+- **The callbacks are complete before any monitor is added**
+  ([#1036](https://github.com/kstenerud/KSCrash/issues/1036)). A monitor is
+  handed the pipeline's callbacks once, in `init`, when it is added, and it
+  may keep a copy: the built-ins and the Swift bridge all do. So the install
+  sets the sidecar path functions before it adds the built-ins and the
+  plugins, and nothing is set on the callbacks after that. A monitor can only
+  be added by the install, so no copy is made earlier. Rejected: handing out a
+  pointer in place of a copy, or the system keeping the callbacks and the
+  table losing `init`. Both guard against an add before install, which cannot
+  happen, and the test tools use `init` to hand one monitor stub path
+  functions of its own. The corpse-reporting install sets none of the path
+  functions, on purpose: it has no sidecars.
 - **Entries live by value in static memory, with no lock and no heap.** An entry
   is claimed with a CAS on its `state`, filled in, and only then marked live; a
   reader trusts only a live entry. Nothing in an entry points into the monitor's

@@ -987,6 +987,8 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     // readers (readReportAtPath, readReportByPathAndID, finalizeReport). Only
     // the install does this.
     kscrs_setStitchConfig(&g_reportStoreConfig);
+    // Before any monitor is added: a monitor may copy the callbacks when it is added, and a
+    // copy made before these are set never has them.
     kscm_setReportSidecarFilePathProvider(getReportSidecarFilePathCallback);
     kscm_setReportSidecarPathProvider(getReportSidecarPathCallback);
     kscm_setRunSidecarPathProvider(getRunSidecarPathCallback);
