@@ -345,6 +345,30 @@ them. When a decision changes or a new one is made, it is recorded here.
   chosen ones, and a separate table of built-in stitchers. Each adds a second
   state or a second lookup for one launch per device. The caller is told on
   `InstallConfiguration.monitors`.
+- **A callback's doc says why it is called, in what context, and what the
+  monitor is expected to do there** ([#927](https://github.com/kstenerud/KSCrash/issues/927)),
+  for the C table and the Swift protocol alike. It does not say how the system
+  gets there or list who calls it today: a doc that promises the mechanism is a
+  promise the next change has to keep. Each one says whether the call can come
+  from inside a crash handler. `willHandleEvent` says to prefer a sidecar and
+  to use the hook only for a value that has to be read at the moment of the
+  event.
+- **`onUninstall` takes no "inside a crash handler" parameter.** Only Signal
+  and MachException are ever called there, and their teardown is the same one
+  line in both cases. A bool would not replace `KSCrashMonitorFlagAsyncSafe`,
+  since the system has to know whom it may call before it calls, and it would
+  put two contracts behind one callback, which is why `setEnabled(bool)` was
+  rejected. An event context cannot be passed either: the bail-out path has
+  none. If a monitor ever needs a different teardown inside a handler, the
+  crash-time call gets its own callback.
+- **The report section's key is not on the monitor table**
+  ([#927](https://github.com/kstenerud/KSCrash/issues/927)). A monitor's
+  section goes under `crash.error.monitor_data.<id>`. The writer keeps one
+  exception, the corpse monitor's private section, which its own stitch
+  consumes. The profile exception went away with the profiler ceasing to be a
+  monitor. A key on the table would be a public field serving one private
+  built-in, and a free-form key would let a plugin write anywhere under
+  `crash.error`.
 
 ## Decided for later
 
