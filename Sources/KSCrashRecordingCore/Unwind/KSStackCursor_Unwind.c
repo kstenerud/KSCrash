@@ -52,8 +52,14 @@
  *
  * This approach is used by PLCrashReporter and prevents spurious frames
  * at the bottom of the stack.
+ *
+ * The address is judged as it would be reported, with its upper bits stripped: a raw value
+ * can be far above the NULL page and still name an address inside it.
  */
-static inline bool isValidCodeAddress(uintptr_t address) { return address > PAGE_SIZE; }
+static inline bool isValidCodeAddress(uintptr_t address)
+{
+    return kscpu_normaliseInstructionPointer(address) > PAGE_SIZE;
+}
 
 // MARK: - Types
 
@@ -67,6 +73,14 @@ typedef struct FrameEntry {
 
 /** Maximum number of unwind methods (CompactUnwind, Dwarf, FramePointer). */
 #define KSUNWIND_MAX_METHODS 3
+
+/** How far the cursor is through the frame at the top of the stack. ARM only: the steps exist
+ *  because of the link register (see advanceCursor). */
+typedef enum {
+    KSTopFrame_ReportLR,  // PC reported; LR comes next
+    KSTopFrame_Unwind,    // LR dealt with; the frame itself is still to be unwound
+    KSTopFrame_Done,
+} KSTopFrameStep;
 
 /** Internal context for the unwind cursor. */
 typedef struct {
@@ -82,7 +96,7 @@ typedef struct {
 
     // State tracking
     bool isFirstFrame;
-    bool usedLinkRegister;
+    KSTopFrameStep topFrame;
     bool reachedEndOfStack;     // Set when FP becomes 0 (thread entry point reached)
     bool framePointerRestored;  // True if last unwind restored FP from stack
     KSUnwindMethod lastMethod;
@@ -377,78 +391,65 @@ static bool tryUnwindWithMethod(UnwindCursorContext *ctx, KSUnwindMethod method,
     return false;
 }
 
-#if defined(__arm64__) || defined(__arm__)
 /**
- * Try to update register state after using LR, using methods in order.
+ * Unwind one frame with the first method that can, noting whether it was the last one.
  *
- * Note: We use the exact PC (not PC-1) here because ctx->pc is still the
- * instruction pointer where the crash/sample occurred, not a return address.
- * The LR value (which IS a return address) will be stored to ctx->pc after
- * this function returns.
- *
- * @param consumedLR The LR value the caller already emitted as a frame. ctx->lr has been
- *        cleared by then (so a frameless-leaf encoding cannot hand it back as a duplicate
- *        return address), but the frame-pointer fallback still has to restore PC to it, so
- *        it is passed explicitly rather than read back off the context.
+ * @param ctx The cursor context. Its registers become the caller's on success.
+ * @param pcIsReturnAddress True if ctx->pc is a return address, which is looked up one byte
+ *        back so it falls inside the function that made the call. False for a PC that is
+ *        where the thread stopped.
+ * @param outAddress Receives the return address of the frame that was unwound.
+ * @return True if a method unwound the frame.
  */
-static bool tryUpdateStateAfterLR(UnwindCursorContext *ctx, uintptr_t consumedLR)
+static bool unwindOneFrame(UnwindCursorContext *ctx, bool pcIsReturnAddress, uintptr_t *outAddress)
 {
-    KSCompactUnwindResult result;
-
-    // Use exact PC - this is the instruction pointer, not a return address.
-    // Normalize to strip PAC bits (arm64e) for unwind table lookup.
-    uintptr_t lookupPC = kscpu_normaliseInstructionPointer(ctx->pc);
-
     for (int i = 0; i < KSUNWIND_MAX_METHODS && ctx->methods[i] != KSUnwindMethod_None; i++) {
-        switch (ctx->methods[i]) {
-            case KSUnwindMethod_CompactUnwind:
-                if (tryCompactUnwindForPC(lookupPC, ctx->sp, ctx->fp, ctx->lr, &result) && result.valid) {
-                    ctx->sp = result.stackPointer;
-                    ctx->fp = result.framePointer;
-                    ctx->framePointerRestored = result.framePointerRestored;
-                    ctx->pc = result.returnAddress;
-                    ctx->lastMethod = KSUnwindMethod_CompactUnwind;
-                    return true;
-                }
-                break;
-
-            case KSUnwindMethod_Dwarf:
-                if (tryDwarfUnwindForPC(lookupPC, ctx->sp, ctx->fp, ctx->lr, &result) && result.valid) {
-                    ctx->sp = result.stackPointer;
-                    ctx->fp = result.framePointer;
-                    ctx->framePointerRestored = result.framePointerRestored;
-                    ctx->pc = result.returnAddress;
-                    ctx->lastMethod = KSUnwindMethod_Dwarf;
-                    return true;
-                }
-                break;
-
-            case KSUnwindMethod_FramePointer: {
-                FrameEntry frame;
-                if (ctx->fp != 0 && ksmem_copySafely((const void *)ctx->fp, &frame, sizeof(frame))) {
-                    // Validate stack direction: new FP must be greater than current FP
-                    // (stack grows downward, so older frames are at higher addresses)
-                    uintptr_t newFP = (uintptr_t)frame.previous;
-                    if (newFP != 0 && newFP <= ctx->fp) {
-                        KSLOG_TRACE("LR path: stack direction violation, new FP 0x%lx <= current FP 0x%lx",
-                                    (unsigned long)newFP, (unsigned long)ctx->fp);
-                        break;  // Try next method
-                    }
-                    ctx->fp = newFP;
-                    ctx->framePointerRestored = true;  // Frame pointer walking always restores FP
-                    ctx->pc = consumedLR;
-                    return true;
-                }
-                break;
-            }
-
-            default:
-                break;
+        if (!tryUnwindWithMethod(ctx, ctx->methods[i], outAddress, pcIsReturnAddress)) {
+            continue;
         }
+
+        // Check if we've reached end of frame chain.
+        // At thread entry points (thread_start, _pthread_start), FP is typically 0.
+        // If FP is 0 after unwinding, we've reached the bottom of the stack.
+        // Accept this frame but mark that we should stop on the next iteration.
+        // IMPORTANT: Only treat FP==0 as end-of-stack if FP was actually restored
+        // from unwind info. Frameless functions (compact unwind frameless mode,
+        // or DWARF CFI without FP rule) pass FP through unchanged.
+        if (ctx->fp == 0 && ctx->framePointerRestored) {
+            KSLOG_TRACE("FP is 0 after unwind (restored from stack) - marking end of stack");
+            ctx->reachedEndOfStack = true;
+        }
+
+        // Secondary stop condition: SP must progress (increase) when unwinding.
+        // On stack-grows-down architectures, older frames are at higher addresses.
+        // If SP doesn't increase, we're stuck or walking into garbage.
+        //
+        // IMPORTANT: Only apply this check for frame pointer walking, where SP non-progress
+        // is genuinely suspicious. For compact unwind and DWARF, the unwind info explicitly
+        // tells us the new SP, and SP == prevSP can be legitimate in scenarios like:
+        // - Stack switching (signal handlers on alternate stacks)
+        // - Trampoline frames that don't modify the stack
+        // - DWARF CFI where CFA equals the current SP
+        // Trusting the unwind info avoids truncating valid stack traces.
+        if (ctx->lastMethod == KSUnwindMethod_FramePointer && ctx->sp != 0 && ctx->sp <= ctx->prevSP) {
+            KSLOG_TRACE("SP not progressing during FP walk (0x%lx <= 0x%lx) - marking end of stack",
+                        (unsigned long)ctx->sp, (unsigned long)ctx->prevSP);
+            ctx->reachedEndOfStack = true;
+        }
+        ctx->prevSP = ctx->sp;
+        return true;
     }
     return false;
 }
-#endif  // __arm64__ || __arm__
+
+static void reportFrame(KSStackCursor *cursor, uintptr_t address)
+{
+    cursor->stackEntry.address = kscpu_normaliseInstructionPointer(address);
+    cursor->state.currentDepth++;
+    if (cursor->state.currentDepth >= KSSC_STACK_OVERFLOW_THRESHOLD) {
+        cursor->state.stackOverflow = true;
+    }
+}
 
 static bool advanceCursor(KSStackCursor *cursor)
 {
@@ -474,136 +475,99 @@ static bool advanceCursor(KSStackCursor *cursor)
         ctx->sp = kscpu_stackPointer(ctx->machineContext);
         ctx->fp = kscpu_framePointer(ctx->machineContext);
         ctx->lr = kscpu_linkRegister(ctx->machineContext);
-        ctx->prevSP = ctx->sp;  // Initialize for progress tracking
+        // prevSP stays zero, so the first frame-record step is not held to the SP the thread
+        // stopped with: a trampoline that has switched stacks has SP on one stack and its
+        // frame records on another.
 
+#if defined(__arm64__) || defined(__arm__)
+        // A context that was never filled in (the thread's state could not be read) has no frames.
+        if (ctx->pc == 0 && ctx->lr == 0 && ctx->fp == 0) {
+            return false;
+        }
+
+        // LR is only of use as a code address. Once a function has saved it, it is a scratch
+        // register and can hold anything; a value in the NULL page is dropped here so it is
+        // neither reported as a frame nor handed to a decoder as a return address.
+        if (!isValidCodeAddress(ctx->lr)) {
+            ctx->lr = 0;
+        }
+
+        // The PC is where the thread stopped, not something worked out by unwinding, so it is
+        // reported whatever it is. A call through a null or dangling function pointer leaves it
+        // at zero or outside every image, and the caller chain is still there to walk.
+        reportFrame(cursor, ctx->pc);
+        return true;
+#else
         if (ctx->pc == 0) {
             return false;
         }
 
         nextAddress = ctx->pc;
         goto successfulExit;
+#endif
     }
 
-    // For ARM architectures, the link register contains the return address for the first call
-    // Use it before trying to unwind
 #if defined(__arm64__) || defined(__arm__)
-    if (!ctx->usedLinkRegister && ctx->lr != 0) {
-        ctx->usedLinkRegister = true;
-        nextAddress = ctx->lr;
-
-        // Validate the LR value before using it. Invalid LR values (in the NULL page)
-        // indicate we've reached the bottom of the stack (thread_start, _pthread_start).
-        if (!isValidCodeAddress(nextAddress)) {
-            KSLOG_TRACE("LR 0x%lx is in NULL page - terminating unwind", (unsigned long)nextAddress);
-            return false;
-        }
-
-        // Clear LR after consuming it. Compact unwind passes ctx->lr to the
-        // decoder, and frameless-leaf encodings (stackSize==0) or mode-0
-        // entries return it as the return address. If LR still holds the
-        // original register value, any such encoding deep in the stack would
-        // produce a spurious duplicate of frame [1].
-        // The value itself is still needed: the frame-pointer fallbacks below set PC to it,
-        // so keep it in a local rather than reading the (now zero) register back.
-        const uintptr_t consumedLR = ctx->lr;
-        ctx->lr = 0;
-
-        // After using LR, we need to unwind to get the next return address
-        // Try methods in order to update our register state
-        if (!tryUpdateStateAfterLR(ctx, consumedLR)) {
-            // Fallback: advance FP if possible and set PC to LR
-            FrameEntry frame;
-            if (ctx->fp != 0 && ksmem_copySafely((const void *)ctx->fp, &frame, sizeof(frame))) {
-                // Validate stack direction before updating FP
-                uintptr_t newFP = (uintptr_t)frame.previous;
-                if (newFP == 0 || newFP > ctx->fp) {
-                    // Calculate SP from current FP BEFORE updating FP.
-                    // This ensures the next unwind step (which may be a frameless
-                    // function) has the correct SP for stack address calculations.
-#if defined(__x86_64__) || defined(__arm64__)
-                    ctx->sp = ctx->fp + 16;
-#elif defined(__i386__) || defined(__arm__)
-                    ctx->sp = ctx->fp + 8;
-#endif
-                    ctx->fp = newFP;
-                    // We successfully restored FP from the frame chain
-                    ctx->framePointerRestored = true;
-                } else {
-                    KSLOG_TRACE("LR fallback: stack direction violation, new FP 0x%lx <= current FP 0x%lx",
-                                (unsigned long)newFP, (unsigned long)ctx->fp);
-                    // Don't update FP on invalid frame chain - FP was not restored
-                    ctx->framePointerRestored = false;
-                }
-            } else {
-                // Couldn't read frame from stack - FP was not restored
-                ctx->framePointerRestored = false;
-            }
-            // Always update PC to the LR we consumed, even if FP read failed. This ensures the
-            // next unwind step starts from the correct address rather than a stale PC.
-            ctx->pc = consumedLR;
-        }
-
-        // The LR frame itself wasn't unwound - we just read the register.
-        // Set method to None regardless of what tryUpdateStateAfterLR did.
-        ctx->lastMethod = KSUnwindMethod_None;
-
-        // Check if FP became 0 after LR handling - mark end of stack
-        // Only treat FP==0 as end-of-stack if FP was actually restored from unwind info.
-        // Frameless functions pass FP through unchanged, so FP==0 doesn't indicate end of stack.
-        if (ctx->fp == 0 && ctx->framePointerRestored) {
-            KSLOG_TRACE("FP is 0 after LR handling (restored from stack) - marking end of stack");
-            ctx->reachedEndOfStack = true;
-        }
-
-        // Note: We don't check SP progress on the LR path. The LR is a register read,
-        // not a stack frame pop, so SP may not have increased yet. SP progress checking
-        // only makes sense for subsequent stack frame unwinds.
-        ctx->prevSP = ctx->sp;
-
-        goto successfulExit;
-    }
-#endif
-
-    // Try each method in order until one succeeds.
-    // ctx->pc is a return address at this point, so use PC-1 for unwind info lookup.
-    for (int i = 0; i < KSUNWIND_MAX_METHODS && ctx->methods[i] != KSUnwindMethod_None; i++) {
-        if (tryUnwindWithMethod(ctx, ctx->methods[i], &nextAddress, true /* isReturnAddress */)) {
-            // Check if we've reached end of frame chain.
-            // At thread entry points (thread_start, _pthread_start), FP is typically 0.
-            // If FP is 0 after unwinding, we've reached the bottom of the stack.
-            // Accept this frame but mark that we should stop on the next iteration.
-            // IMPORTANT: Only treat FP==0 as end-of-stack if FP was actually restored
-            // from unwind info. Frameless functions (compact unwind frameless mode,
-            // or DWARF CFI without FP rule) pass FP through unchanged.
-            if (ctx->fp == 0 && ctx->framePointerRestored) {
-                KSLOG_TRACE("FP is 0 after unwind (restored from stack) - marking end of stack");
-                ctx->reachedEndOfStack = true;
-            }
-
-            // Secondary stop condition: SP must progress (increase) when unwinding.
-            // On stack-grows-down architectures, older frames are at higher addresses.
-            // If SP doesn't increase, we're stuck or walking into garbage.
-            //
-            // IMPORTANT: Only apply this check for frame pointer walking, where SP non-progress
-            // is genuinely suspicious. For compact unwind and DWARF, the unwind info explicitly
-            // tells us the new SP, and SP == prevSP can be legitimate in scenarios like:
-            // - Stack switching (signal handlers on alternate stacks)
-            // - Trampoline frames that don't modify the stack
-            // - DWARF CFI where CFA equals the current SP
-            // Trusting the unwind info avoids truncating valid stack traces.
-            if (ctx->lastMethod == KSUnwindMethod_FramePointer && ctx->sp != 0 && ctx->sp <= ctx->prevSP) {
-                KSLOG_TRACE("SP not progressing during FP walk (0x%lx <= 0x%lx) - marking end of stack",
-                            (unsigned long)ctx->sp, (unsigned long)ctx->prevSP);
-                ctx->reachedEndOfStack = true;
-            }
-            ctx->prevSP = ctx->sp;
-
+    // The frame at the top of the stack. Where its caller is depends on a state the registers do
+    // not spell out. A function that has set up its frame keeps its return address in its frame
+    // record, and LR is whatever its last call left there. A leaf, a function still in its
+    // prologue or already through its epilogue, and a PC outside every image all have the return
+    // address in LR and the caller's frame record in FP. Unwind info gives a function one shape,
+    // prologue and epilogue included, so it cannot tell these apart either.
+    //
+    // So both candidates are reported, LR first and then the return address the frame itself
+    // unwinds to. When LR is stale that is a frame too many, which is the price of not losing
+    // the caller in the states where LR is the only place it is.
+    if (ctx->topFrame == KSTopFrame_ReportLR) {
+        ctx->topFrame = KSTopFrame_Unwind;
+        if (ctx->lr != 0) {
+            // Read off a register, not unwound.
+            ctx->lastMethod = KSUnwindMethod_None;
+            nextAddress = ctx->lr;
             goto successfulExit;
         }
     }
 
-    // All methods exhausted
-    return false;
+    if (ctx->topFrame == KSTopFrame_Unwind) {
+        ctx->topFrame = KSTopFrame_Done;
+
+        // No code runs at a PC in the NULL page (a call through a null pointer), so there is no
+        // frame there to unwind. The frame record in FP is the caller's, or an older one when the
+        // caller keeps none, and only the caller's own unwind info can say which.
+        const bool hasFrame = ctx->lr == 0 || isValidCodeAddress(ctx->pc);
+
+        // LR is the top frame's to unwind with (a frameless function returns through it) and no
+        // other frame's. Left in place, any frame further down whose unwind info says frameless
+        // would hand it back as its own return address.
+        const uintptr_t reportedLR = ctx->lr;
+        const bool unwound = hasFrame && unwindOneFrame(ctx, false /* pcIsReturnAddress */, &nextAddress);
+        ctx->lr = 0;
+
+        if (!unwound) {
+            if (reportedLR == 0) {
+                return false;
+            }
+            // The top frame has nothing to unwind: no code ran there, or nothing describes it and
+            // it has no frame record to follow. The registers are still the caller's, and LR is
+            // where the caller resumes.
+            ctx->pc = reportedLR;
+        } else if (reportedLR == 0 ||
+                   kscpu_normaliseInstructionPointer(nextAddress) != kscpu_normaliseInstructionPointer(reportedLR)) {
+            goto successfulExit;
+        } else if (ctx->reachedEndOfStack) {
+            // The top frame returns to the address LR already reported, and that was the last frame.
+            return false;
+        }
+        // Otherwise the top frame returns to the address LR already reported: LR was not stale,
+        // the registers are now that caller's, and the walk carries on from there.
+    }
+#endif
+
+    // ctx->pc is a return address at this point, so use PC-1 for unwind info lookup.
+    if (!unwindOneFrame(ctx, true /* pcIsReturnAddress */, &nextAddress)) {
+        // All methods exhausted
+        return false;
+    }
 
 successfulExit:
     // Final validation: reject addresses in the NULL page.
@@ -614,11 +578,7 @@ successfulExit:
         return false;
     }
 
-    cursor->stackEntry.address = kscpu_normaliseInstructionPointer(nextAddress);
-    cursor->state.currentDepth++;
-    if (cursor->state.currentDepth >= KSSC_STACK_OVERFLOW_THRESHOLD) {
-        cursor->state.stackOverflow = true;
-    }
+    reportFrame(cursor, nextAddress);
     return true;
 }
 
@@ -633,7 +593,7 @@ static void resetCursor(KSStackCursor *cursor)
     ctx->lr = 0;
     ctx->prevSP = 0;
     ctx->isFirstFrame = true;
-    ctx->usedLinkRegister = false;
+    ctx->topFrame = KSTopFrame_ReportLR;
     ctx->reachedEndOfStack = false;
     ctx->framePointerRestored = false;
     ctx->lastMethod = KSUnwindMethod_None;
@@ -658,7 +618,7 @@ void kssc_initWithUnwindMethods(KSStackCursor *cursor, int maxStackDepth, const 
     ctx->lr = 0;
     ctx->prevSP = 0;
     ctx->isFirstFrame = true;
-    ctx->usedLinkRegister = false;
+    ctx->topFrame = KSTopFrame_ReportLR;
     ctx->reachedEndOfStack = false;
     ctx->framePointerRestored = false;
     ctx->lastMethod = KSUnwindMethod_None;

@@ -196,9 +196,11 @@ uint32_t kscu_getMode(compact_unwind_encoding_t encoding);
  * @param pc Current program counter.
  * @param sp Current stack pointer.
  * @param fp Current frame pointer.
- * @param lr Current link register (return address in leaf functions).
+ * @param lr The link register, which holds the return address of a frameless function. It is
+ *        only known for the frame at the top of the stack: pass zero for any other frame.
  * @param result Output structure for recovered register values.
- * @return True if decoding succeeded, false if DWARF fallback is needed.
+ * @return True if decoding succeeded, false if this encoding cannot unwind the frame and another
+ *         unwind method is needed.
  */
 bool kscu_arm64_decode(compact_unwind_encoding_t encoding, uintptr_t pc, uintptr_t sp, uintptr_t fp, uintptr_t lr,
                        KSCompactUnwindResult *result);
