@@ -32,8 +32,9 @@
 
 // MARK: - ARM32 Compact Unwind Decoder
 
-bool kscu_arm_decode(compact_unwind_encoding_t encoding, uintptr_t pc __attribute__((unused)), uintptr_t sp,
-                     uintptr_t r7, uintptr_t lr, KSCompactUnwindResult *result, task_t task)
+bool kscu_arm_decode(compact_unwind_encoding_t encoding, uintptr_t pc __attribute__((unused)),
+                     uintptr_t sp __attribute__((unused)), uintptr_t r7, uintptr_t lr __attribute__((unused)),
+                     KSCompactUnwindResult *result, task_t task)
 {
     if (result == NULL) {
         return false;
@@ -94,13 +95,9 @@ bool kscu_arm_decode(compact_unwind_encoding_t encoding, uintptr_t pc __attribut
         KSLOG_TRACE("DWARF mode, cannot decode with compact unwind");
         return false;
     } else if (mode == 0) {
-        // No unwind info - assume leaf function
-        result->returnAddress = lr & ~1UL;  // Clear Thumb bit
-        result->stackPointer = sp;
-        result->framePointer = r7;
-        result->valid = true;
-        KSLOG_TRACE("No unwind info, assuming leaf: returnAddr=0x%lx (from LR)", (unsigned long)result->returnAddress);
-        return true;
+        // No unwind info for this function. Nothing says whether it keeps a frame record.
+        KSLOG_TRACE("No unwind info, cannot decode with compact unwind");
+        return false;
     }
 
     KSLOG_TRACE("Unknown ARM32 unwind mode: 0x%x", mode);

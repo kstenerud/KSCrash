@@ -216,11 +216,13 @@ static inline bool kscu_readTaskPointer(task_t task, uintptr_t address, uintptr_
  * @param pc Current program counter.
  * @param sp Current stack pointer.
  * @param fp Current frame pointer.
- * @param lr Current link register (return address in leaf functions).
+ * @param lr The link register, which holds the return address of a frameless function. It is
+ *        only known for the frame at the top of the stack: pass zero for any other frame.
  * @param result Output structure for recovered register values.
  * @param task Task whose stack memory to read. mach_task_self() for this process; a remote task
  *        port to unwind a thread in another task.
- * @return True if decoding succeeded, false if DWARF fallback is needed.
+ * @return True if decoding succeeded, false if this encoding cannot unwind the frame and another
+ *         unwind method is needed.
  */
 bool kscu_arm64_decode(compact_unwind_encoding_t encoding, uintptr_t pc, uintptr_t sp, uintptr_t fp, uintptr_t lr,
                        KSCompactUnwindResult *result, task_t task);

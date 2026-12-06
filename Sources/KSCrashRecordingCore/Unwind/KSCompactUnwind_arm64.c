@@ -176,36 +176,24 @@ bool kscu_arm64_decode(compact_unwind_encoding_t encoding, uintptr_t pc, uintptr
                     (unsigned long)result->framePointer);
         return true;
     } else if (mode == KSCU_UNWIND_ARM64_MODE_FRAMELESS) {
-        // Frameless unwinding:
-        // - Stack size is encoded in bits 12-23 (multiply by 16)
-        // - Return address is at the top of the frame
-
-        uint32_t stackSize = ((encoding & KSCU_UNWIND_ARM64_FRAMELESS_STACK_SIZE_MASK) >> 12) * 16;
-
-        if (stackSize == 0) {
-            // Leaf function - return address is in LR
-            result->returnAddress = lr;
-            result->stackPointer = sp;
-            result->framePointer = fp;  // Preserve FP - frameless functions don't modify it
-            result->valid = true;
-            KSLOG_TRACE("Frameless leaf: returnAddr=0x%lx (from LR)", (unsigned long)result->returnAddress);
-            return true;
-        }
-
-        // Non-leaf frameless function - return address is saved at the top of the frame
-        uintptr_t returnAddr;
-        if (!kscu_readTaskPointer(task, sp + stackSize - 8, &returnAddr)) {
-            KSLOG_TRACE("Failed to read return address from SP+stackSize-8 (0x%lx)",
-                        (unsigned long)(sp + stackSize - 8));
+        // The return address is in LR and only SP moves, by the stack size in bits 12-23 (units
+        // of 16 bytes).
+        //
+        // LR is only known for the frame at the top of the stack. For any frame further down
+        // the caller passes zero, and the next unwind method gets the frame.
+        if (lr == 0) {
+            KSLOG_TRACE("Frameless encoding but no LR, cannot unwind");
             return false;
         }
 
-        result->returnAddress = returnAddr;
+        uint32_t stackSize = ((encoding & KSCU_UNWIND_ARM64_FRAMELESS_STACK_SIZE_MASK) >> 12) * 16;
+
+        result->returnAddress = lr;
         result->stackPointer = sp + stackSize;
         result->framePointer = fp;  // Preserve FP - frameless functions don't modify it
         result->valid = true;
 
-        KSLOG_TRACE("Frameless non-leaf: returnAddr=0x%lx, stackSize=%u", (unsigned long)result->returnAddress,
+        KSLOG_TRACE("Frameless: returnAddr=0x%lx (from LR), stackSize=%u", (unsigned long)result->returnAddress,
                     stackSize);
         return true;
     } else if (mode == KSCU_UNWIND_ARM64_MODE_DWARF) {
@@ -213,13 +201,10 @@ bool kscu_arm64_decode(compact_unwind_encoding_t encoding, uintptr_t pc, uintptr
         KSLOG_TRACE("DWARF mode, cannot decode with compact unwind");
         return false;
     } else if (mode == 0) {
-        // No unwind info - assume leaf function
-        result->returnAddress = lr;
-        result->stackPointer = sp;
-        result->framePointer = fp;
-        result->valid = true;
-        KSLOG_TRACE("No unwind info, assuming leaf: returnAddr=0x%lx (from LR)", (unsigned long)result->returnAddress);
-        return true;
+        // No unwind info for this function (hand-written assembly without CFI, such as the
+        // syscall stubs). Nothing says whether it keeps a frame record.
+        KSLOG_TRACE("No unwind info, cannot decode with compact unwind");
+        return false;
     }
 
     KSLOG_TRACE("Unknown ARM64 unwind mode: 0x%x", mode);
