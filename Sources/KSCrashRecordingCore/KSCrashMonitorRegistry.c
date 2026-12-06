@@ -418,15 +418,15 @@ void kscmr_uninstallAsyncSafeMonitors(KSCrashMonitorAPIList *monitorList)
     KSLOG_DEBUG("Async-safe monitors have been uninstalled.");
 }
 
-void kscmr_addContextualInfoToEvent(KSCrashMonitorAPIList *monitorList, struct KSCrash_MonitorContext *ctx)
+void kscmr_willHandleEvent(KSCrashMonitorAPIList *monitorList, struct KSCrash_MonitorContext *ctx)
 {
     // Inside a crash handler only code written for it may run. Built-ins qualify. A plugin is
     // never asked anything there; it takes part only through its event hook, which a plugin
     // promises is safe there.
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry != NULL && entry->api.addContextualInfoToEvent != NULL && isRunning(entry)) {
-            entry->api.addContextualInfoToEvent(ctx, entry->api.context);
+        if (entry != NULL && entry->api.willHandleEvent != NULL && isRunning(entry)) {
+            entry->api.willHandleEvent(ctx, entry->api.context);
         }
     }
 }

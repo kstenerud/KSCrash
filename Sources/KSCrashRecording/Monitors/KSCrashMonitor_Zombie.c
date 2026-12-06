@@ -205,7 +205,7 @@ static void onUninstall(__unused void *context)
     atomic_store_explicit(&g_zombieCache, NULL, memory_order_release);
 }
 
-static void addContextualInfoToEvent(KSCrash_MonitorContext *eventContext, __unused void *context)
+static void willHandleEvent(KSCrash_MonitorContext *eventContext, __unused void *context)
 {
     // The system calls this only while the monitor is running.
     eventContext->ZombieException.address = (uintptr_t)g_lastDeallocedException.address;
@@ -219,7 +219,7 @@ KSCrashMonitorAPI *kscm_zombie_getAPI(void)
         .monitorId = KSCrashMonitorID_Zombie,
         .onInstall = onInstall,
         .onUninstall = onUninstall,
-        .addContextualInfoToEvent = addContextualInfoToEvent,
+        .willHandleEvent = willHandleEvent,
     };
     return &api;
 }

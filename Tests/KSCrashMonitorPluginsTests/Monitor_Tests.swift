@@ -338,7 +338,7 @@ final class Monitor_Tests: XCTestCase {
     func testWithoutUnsafeCallbacksThereIsNoHook() {
         // A crash handler calls this slot for every running plugin, so it must never be Swift.
         let monitor = Monitor(TestMonitor.self)
-        XCTAssertNil(monitor.api.pointee.addContextualInfoToEvent)
+        XCTAssertNil(monitor.api.pointee.willHandleEvent)
     }
 
     final class UnsafeCallbacksMonitor: CrashMonitor {
@@ -356,7 +356,7 @@ final class Monitor_Tests: XCTestCase {
     func testWillHandleEventRunsInsideTheCrashHandlerWhileEnabled() {
         let monitor = Monitor(UnsafeCallbacksMonitor.self)
         XCTAssertEqual(
-            unsafeBitCast(monitor.api.pointee.addContextualInfoToEvent, to: UnsafeRawPointer?.self),
+            unsafeBitCast(monitor.api.pointee.willHandleEvent, to: UnsafeRawPointer?.self),
             unsafeBitCast(UnsafeCallbacksMonitor.hook, to: UnsafeRawPointer?.self))
 
         var list = KSCrashMonitorAPIList()
@@ -365,11 +365,11 @@ final class Monitor_Tests: XCTestCase {
         var context = KSCrash_MonitorContext()
         context.requirements.asyncSafety = 1
 
-        kscmr_addContextualInfoToEvent(&list, &context)
+        kscmr_willHandleEvent(&list, &context)
         XCTAssertFalse(context.omitBinaryImages, "the hook stays off while the monitor is disabled")
 
         kscmr_installMonitor(&list, UnsafeCallbacksMonitor.id)
-        kscmr_addContextualInfoToEvent(&list, &context)
+        kscmr_willHandleEvent(&list, &context)
         XCTAssertTrue(context.omitBinaryImages)
     }
 

@@ -583,7 +583,7 @@ static FatalEventOutcome fatalEventDuringAHang(BOOL reportsHangs)
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
     KSCrash_MonitorContext fatalEvent = { 0 };
     fatalEvent.requirements.isFatal = true;
-    api->addContextualInfoToEvent(&fatalEvent, NULL);
+    api->willHandleEvent(&fatalEvent, NULL);
     outcome.reportSurvived = [[NSFileManager defaultManager] fileExistsAtPath:g_fatalTestReportPath];
     outcome.sidecarSurvived = [[NSFileManager defaultManager] fileExistsAtPath:g_runSidecarPath];
 
@@ -702,7 +702,7 @@ static FatalEventOutcome normalExitDuringAHang(BOOL reportsHangs)
 
     KSCrash_MonitorContext fatalEvent = { 0 };
     fatalEvent.requirements.isFatal = true;
-    kscm_watchdog_getAPI()->addContextualInfoToEvent(&fatalEvent, NULL);
+    kscm_watchdog_getAPI()->willHandleEvent(&fatalEvent, NULL);
     XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:g_fatalTestReportPath]);
 
     XCTAssertTrue(stopWatchdog());

@@ -101,7 +101,7 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
                     onUninstall: { context in
                         MonitorCore.from(context)?.uninstallHandler()
                     },
-                    addContextualInfoToEvent: nil,
+                    willHandleEvent: nil,
                     notifyAllMonitorsInstalled: { context in
                         MonitorCore.from(context)?.allMonitorsDidInstallHandler()
                     },
@@ -168,7 +168,7 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
 
         // Read once: what a monitor does inside a crash handler is fixed when it is created.
         if let willHandleEvent = monitor.unsafeCallbacks.willHandleEvent {
-            api.pointee.addContextualInfoToEvent = willHandleEvent
+            api.pointee.willHandleEvent = willHandleEvent
         }
 
         // The bridge outlives the hooks' every invocation; unowned avoids the cycle
