@@ -101,7 +101,7 @@ public struct SystemInfo: Codable, Sendable, Equatable {
     /// Bundle version (build number).
     public var cfBundleVersion: String?
 
-    /// Timestamp when the app was started.
+    /// Timestamp when the app was started. A report carries it to the whole second.
     public var appStartTime: Date?
 
     /// UUID of the app binary.
@@ -110,7 +110,7 @@ public struct SystemInfo: Codable, Sendable, Equatable {
     /// Application usage statistics.
     public var applicationStats: ApplicationStats?
 
-    /// System boot time.
+    /// System boot time. A report carries it to the whole second.
     public var bootTime: Date?
 
     /// CPU architecture string (e.g., "arm64", "x86_64").
@@ -530,14 +530,20 @@ public struct SystemInfo: Codable, Sendable, Equatable {
         try c.encodeIfPresent(dataProtectionActive, forKey: .dataProtectionActive)
 
         if let appStartTime {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            try c.encode(formatter.string(from: appStartTime), forKey: .appStartTime)
+            try c.encode(Self.formatISO8601(appStartTime), forKey: .appStartTime)
         }
         if let bootTime {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            try c.encode(formatter.string(from: bootTime), forKey: .bootTime)
+            try c.encode(Self.formatISO8601(bootTime), forKey: .bootTime)
         }
+    }
+
+    /// The wire form of `app_start_time` and `boot_time`: whole seconds, which is what the
+    /// System stitch writes from the run's sidecar. A report encoded from the model then
+    /// carries the same string as the stored report it was decoded from. A fraction of a
+    /// second is dropped, as the sidecar's integer seconds drop it.
+    private static func formatISO8601(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down)))
     }
 }
