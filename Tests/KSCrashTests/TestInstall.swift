@@ -105,7 +105,19 @@ enum TestInstall {
         }
     }
 
+    /// A monitor on the Swift layer that only keeps its host, so a test can ask what a plugin
+    /// registered through install is given.
+    final class HostProbe: CrashMonitor, Sendable {
+        static let id = "KSCrashTestsHostProbe"
+        let host: MonitorHost<Void>
+
+        init(host: MonitorHost<Void>, configuration: Void) {
+            self.host = host
+        }
+    }
+
     static let plugin = Plugin()
+    static let hostProbe = HostProbe.plugin()
     static let base = FileManager.default.temporaryDirectory
         .appendingPathComponent("KSCrashTests-\(UUID().uuidString)", isDirectory: true)
     static let configuration: InstallConfiguration = {
@@ -117,7 +129,7 @@ enum TestInstall {
         // threshold, anywhere in the bundle. A test that wants one arms it
         // itself (see hangtest_arm).
         config.monitors = []
-        config.plugins = [plugin, DiskMonitor.plugin(), BootMonitor.plugin()]
+        config.plugins = [plugin, hostProbe, DiskMonitor.plugin(), BootMonitor.plugin()]
         var callbacks = UnsafeCrashTimeCallbacks()
         callbacks.didWriteReport = { _, reportID in
             didWriteWitness = String(cString: reportID)

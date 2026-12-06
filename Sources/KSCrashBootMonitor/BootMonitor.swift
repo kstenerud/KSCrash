@@ -28,44 +28,21 @@ import Foundation
 import KSCrashMonitorPlugins
 import KSCrashRecording
 import KSCrashRecordingCore
-import KSCrashSwiftCore
 
-/// The boot monitor: records the system's boot time on reports.
-public enum BootMonitor {
-    /// Register in `InstallConfiguration.plugins`. Boot time is constant for
-    /// a run and is recorded through the System sidecar, the report's one
-    /// source for `system.boot_time`.
-    public static func plugin() -> any MonitorPlugin { BootMonitorPlugin() }
-}
+/// The boot monitor: records the system's boot time on reports. Register
+/// `BootMonitor.plugin()` in `InstallConfiguration.plugins`.
+public final class BootMonitor: CrashMonitor, Sendable {
+    public static let id = "BootTime"
 
-final class BootMonitorPlugin: MonitorPlugin, @unchecked Sendable {
-    // Written once by strdup and never mutated or freed, so sharing the
-    // pointer across threads is safe even though the type is not Sendable.
-    nonisolated(unsafe) private static let monitorID: UnsafePointer<CChar> = UnsafePointer(strdup("BootTime")!)
-    let api: UnsafeMutablePointer<KSCrashMonitorAPI>
+    public init(host: MonitorHost<Void>, configuration: Void) {}
 
-    init() {
-        api = .allocate(capacity: 1)
-        api.initialize(to: KSCrashMonitorAPI())
-        api.pointee.monitorId = BootMonitorPlugin.monitorID
-        api.pointee.flags = .plugin
-        // Step 2 of the install sequence, before RunContext init: reboot
-        // detection compares this run's boot time against the previous run's.
-        api.pointee.notifyAllMonitorsInstalled = { _ in
-            let value = kssysctl_timevalForName("kern.boottime")
-            if value.tv_sec > 0 {
-                kscm_system_setBootTime(Int64(value.tv_sec))
-            }
+    // Before the run context is set up: reboot detection compares this run's
+    // boot time against the previous run's. Boot time is constant for a run,
+    // and the System sidecar is the report's one source for it.
+    public func allMonitorsDidInstall() {
+        let value = kssysctl_timevalForName("kern.boottime")
+        if value.tv_sec > 0 {
+            kscm_system_setBootTime(Int64(value.tv_sec))
         }
-        api.pointee.context = Unmanaged.passUnretained(self).toOpaque()
-    }
-
-    deinit {
-        api.deinitialize(count: 1)
-        api.deallocate()
-    }
-
-    private static func from(_ context: UnsafeMutableRawPointer) -> BootMonitorPlugin {
-        Unmanaged<BootMonitorPlugin>.fromOpaque(context).takeUnretainedValue()
     }
 }

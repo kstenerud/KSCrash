@@ -1,5 +1,5 @@
 //
-//  SidecarMetadataMonitorPluginTests.swift
+//  SidecarMetadataTests.swift
 //
 //  Created by Alexander Cohen on 2025-12-14.
 //
@@ -25,8 +25,6 @@
 //
 
 import Foundation
-import KSCrashBootMonitor
-import KSCrashDiskMonitor
 import KSCrashRecording
 import KSCrashRecordingCore
 import KSCrashReportModel
@@ -36,19 +34,7 @@ import XCTest
 // file without truncating it.
 @testable import KSCrashMonitorPlugins
 
-/// The provider handed to the plugins under test; file-scope so the C
-/// callback below can stay non-capturing.
-nonisolated(unsafe) private var providerDirectory = ""
-
-private let testProvider: KSCrashSidecarRunPathProviderFunc = { monitorID, buffer, length in
-    guard let monitorID, let buffer else { return false }
-    let path = providerDirectory + "/" + String(cString: monitorID) + ".ksscr"
-    return path.withCString { strlcpy(buffer, $0, length) < length }
-}
-
-nonisolated(unsafe) private var testCallbacks = KSCrash_ExceptionHandlerCallbacks()
-
-final class SidecarMetadataMonitorPluginTests: XCTestCase {
+final class SidecarMetadataTests: XCTestCase {
     func test_keys_omitAStringRecordWhoseReadIsAbsence() throws {
         // Same rule as the JSON case below: value bytes that are not UTF-8
         // read as absence, so keys must not name the key either.
@@ -296,134 +282,11 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SidecarMetadataMonitorPluginTests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("SidecarMetadataTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        providerDirectory = directory.path
-        testCallbacks = KSCrash_ExceptionHandlerCallbacks()
-        testCallbacks.getRunSidecarPath = testProvider
     }
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: directory)
-    }
-
-    private func enable(_ plugin: any MonitorPlugin) {
-        let api = plugin.api.pointee
-        api.`init`(&testCallbacks, api.context)
-        _ = api.onInstall(api.context)
-    }
-
-    /// Raw engine read, independent of the typed store under test.
-    private func storedValues(monitorID: String) -> [String: UInt64] {
-        let path = directory.appendingPathComponent(monitorID + ".ksscr").path
-        guard let store = kskvs_create(path, KSKVSModeRead, nil, nil) else { return [:] }
-        defer { kskvs_destroy(store) }
-        final class Values {
-            var byKey: [String: UInt64] = [:]
-        }
-        let values = Values()
-        var callbacks = KSKVSCallbacks()
-        callbacks.onUInt64 = { key, keyLength, value, context in
-            guard let key else { return }
-            let name = String(decoding: UnsafeRawBufferPointer(start: key, count: Int(keyLength)), as: UTF8.self)
-            Unmanaged<Values>.fromOpaque(context!).takeUnretainedValue().byKey[name] = value
-        }
-        kskvs_iterate(store, &callbacks, Unmanaged.passUnretained(values).toOpaque())
-        return values.byKey
-    }
-
-    private func stitched(_ plugin: any MonitorPlugin, monitorID: String, report: NSDictionary) -> NSDictionary? {
-        let api = plugin.api.pointee
-        let path = directory.appendingPathComponent(monitorID + ".ksscr").path
-        return path.withCString { cPath in
-            api.createStitchedReport(report as CFDictionary, cPath, SidecarScope.run, api.context)
-        }.map { $0.takeRetainedValue() as NSDictionary }
-    }
-
-    func test_diskMonitor_wiresTheEventHook_andInstalls() throws {
-        let plugin = DiskMonitor.plugin()
-        XCTAssertEqual(String(cString: plugin.api.pointee.monitorId), "DiscSpace")
-        // The values land in the System sidecar and SystemStitch delivers
-        // them; both are covered by the System monitor tests. The plugin's
-        // own surface is enablement and the event-time hook wiring.
-        let hook = unsafeBitCast(plugin.api.pointee.addContextualInfoToEvent, to: UnsafeRawPointer?.self)
-        let refresh =
-            kscm_system_refreshFreeStorageAtEvent
-            as (@convention(c) (UnsafeMutablePointer<KSCrash_MonitorContext>?, UnsafeMutableRawPointer?) -> Void)?
-        XCTAssertEqual(hook, unsafeBitCast(refresh, to: UnsafeRawPointer?.self))
-
-        XCTAssertTrue(plugin.api.pointee.onInstall(plugin.api.pointee.context))
-        plugin.api.pointee.onUninstall(plugin.api.pointee.context)
-    }
-
-    /// A scratch plugin on the base, standing in for a third-party recorder:
-    /// the shipped monitors record through the System sidecar, so the base's
-    /// own record/stitch path is covered here directly.
-    private func makeBasePlugin() -> any MonitorPlugin {
-        SidecarMetadataMonitorPlugin(
-            monitorID: "TestSidecar",
-            record: { store in store["com.kscrash.test.value"] = UInt64(42) },
-            poller: nil,
-            stitch: { values, system in
-                if let value: UInt64 = values["com.kscrash.test.value"] {
-                    system["test_value"] = value
-                }
-            })
-    }
-
-    func test_bootMonitor_wiresTheSystemRecording_andHasNothingToStart() throws {
-        let plugin = BootMonitor.plugin()
-        XCTAssertEqual(String(cString: plugin.api.pointee.monitorId), "BootTime")
-        // The value lands in the System sidecar via kscm_system_setBootTime
-        // and SystemStitch delivers it; both are covered by the System
-        // monitor tests. The plugin's own surface is the all-monitors-installed
-        // recording hook.
-        XCTAssertNil(plugin.api.pointee.onInstall, "it has nothing to start")
-        XCTAssertNil(plugin.api.pointee.onUninstall)
-        plugin.api.pointee.notifyAllMonitorsInstalled?(plugin.api.pointee.context)
-    }
-
-    func test_basePlugin_recordsTheKey_andStitchesIt() throws {
-        let plugin = makeBasePlugin()
-        // Plugins never count toward the registry's any-monitor-active gate.
-        XCTAssertEqual(plugin.api.pointee.flags, MonitorFlags.plugin)
-        enable(plugin)
-        XCTAssertEqual(storedValues(monitorID: "TestSidecar")["com.kscrash.test.value"], 42)
-
-        let report = try XCTUnwrap(stitched(plugin, monitorID: "TestSidecar", report: [:]))
-        let value = try XCTUnwrap((report["system"] as? NSDictionary)?["test_value"] as? UInt64)
-        XCTAssertEqual(value, 42)
-    }
-
-    func test_absentSidecar_deliversTheReportUntouched() throws {
-        let plugin = makeBasePlugin()
-        let report = try XCTUnwrap(stitched(plugin, monitorID: "TestSidecar", report: ["report": ["id": "x"]]))
-        XCTAssertEqual(report, ["report": ["id": "x"]] as NSDictionary)
-    }
-
-    func test_corruptSidecar_deliversTheReportUntouched() throws {
-        let path = directory.appendingPathComponent("TestSidecar.ksscr")
-        try Data([0x01, 0x02]).write(to: path)
-        let plugin = makeBasePlugin()
-        let report = try XCTUnwrap(stitched(plugin, monitorID: "TestSidecar", report: ["report": ["id": "x"]]))
-        XCTAssertEqual(report, ["report": ["id": "x"]] as NSDictionary)
-    }
-
-    func test_unreadableSidecar_asksForARetry() throws {
-        let plugin = makeBasePlugin()
-        enable(plugin)
-        let path = directory.appendingPathComponent("TestSidecar.ksscr")
-        // The store the enable above wrote is intact; only this process's
-        // ability to open it again is taken away, which is the environmental
-        // failure a later read could get past.
-        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path.path) }
-
-        XCTAssertNil(stitched(plugin, monitorID: "TestSidecar", report: ["report": ["id": "x"]]))
-    }
-
-    func test_plugins_areDistinctInstances() {
-        XCTAssertTrue(DiskMonitor.plugin() !== DiskMonitor.plugin())
-        XCTAssertTrue(BootMonitor.plugin() !== BootMonitor.plugin())
     }
 }
