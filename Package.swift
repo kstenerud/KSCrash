@@ -280,7 +280,10 @@ let package = Package(
                 .headerSearchPath("Monitors"),
                 .headerSearchPath("../KSCrashRecordingCore/include"),  // For internal Unwind/ headers
                 .unsafeFlags(warningFlags),
-            ]
+            ],
+            // The C++ exception monitor needs the C++ runtime. SwiftPM links it on its own, but
+            // Xcode targets generated from this package (Tuist's) link only what a target declares.
+            linkerSettings: [.linkedLibrary("c++")]
         ),
         .testTarget(
             name: Targets.recording.tests,
