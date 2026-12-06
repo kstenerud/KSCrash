@@ -100,7 +100,7 @@ final class KSCrashRuntimeTests: XCTestCase {
         // so the install's one-shot boot write is not reliably in the
         // stitched sidecar by the time this test reads a report. The chain
         // is covered piecewise: the plugin's recording hook in
-        // SidecarMetadataMonitorPluginTests, the setter-to-sidecar write in
+        // DiskAndBootMonitorTests, the setter-to-sidecar write in
         // KSCrashMonitor_System_Tests, and the sidecar-to-field stitch in
         // KSCrashMonitor_SystemStitch_Tests.
         XCTAssertNotNil(report.system?.storage)
