@@ -102,7 +102,7 @@ Run sidecars are stitched first, then per-report sidecars, so per-report data ca
 
 After both sidecar scopes, a **final pass** (`KSCrashSidecarScopeFinal`) calls every registered monitor's `createStitchedReport` once with a NULL `sidecarPath`, in the same priority order: the last chance to modify a report before it is handed out, drawing on the report itself rather than a sidecar file (the corpse monitor overlays its embedded snapshot this way). Because every monitor with a stitch callback receives this call, implementations must return the input retained for scopes they do not handle; guard on scope before touching `sidecarPath`. A NULL returned in the final pass is taken as "nothing to add", not as a stitch error: there is no sidecar a retry could reread, and a plugin written to the older contract (a path on every call) returns NULL exactly there.
 
-This runs at normal app startup time (not during crash handling), so ObjC and heap allocation are safe here.
+This never runs inside a crash handler, so ObjC and heap allocation are safe here. It runs whenever a report is completed: when the store reads one for delivery, and when one is finalized during its own run.
 
 It also runs **under the report store's mutex**, which is not recursive, so a stitch callback must not call back into the store (reading `reportCount`, deleting a report, reading another report): that deadlocks the calling thread, which at launch is the main thread. This applies to all three passes, not just the final one, but the final pass is where it is easiest to hit, since every monitor with a `createStitchedReport` receives it whether or not it wrote a sidecar.
 
