@@ -43,8 +43,8 @@
 #pragma mark - Dummy monitors -
 
 // First monitor
-static _Atomic bool g_dummyEnabledState = false;
-static _Atomic bool g_dummyPostSystemEnabled = false;
+static _Atomic bool g_dummyRunning = false;
+static _Atomic bool g_dummyRunContextReady = false;
 static const char *const g_eventID = "TestEventID";
 static const char *g_copiedEventID = NULL;
 static const char *g_dummyResultReportId = "4C1B2F3E-0000-4000-8000-000000000001";
@@ -66,8 +66,12 @@ static KSCrashMonitorFlag debuggerUnsafeMonitorFlags(__unused void *context)
     return KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagDebuggerUnsafe;
 }
 
-static void dummySetEnabled(bool isEnabled, __unused void *context) { g_dummyEnabledState = isEnabled; }
-static bool dummyIsEnabled(__unused void *context) { return g_dummyEnabledState; }
+static bool dummyOnInstall(__unused void *context)
+{
+    g_dummyRunning = true;
+    return true;
+}
+static void dummyOnUninstall(__unused void *context) { g_dummyRunning = false; }
 static void dummyAddContextualInfoToEvent(struct KSCrash_MonitorContext *eventContext, __unused void *context)
 {
     if (eventContext != NULL) {
@@ -75,7 +79,7 @@ static void dummyAddContextualInfoToEvent(struct KSCrash_MonitorContext *eventCo
     }
 }
 
-static void dummyNotifyPostSystemEnable(__unused void *context) { g_dummyPostSystemEnabled = true; }
+static void dummyNotifyRunContextReady(__unused void *context) { g_dummyRunContextReady = true; }
 
 // Second monitor
 static KSCrash_ExceptionHandlerCallbacks secondDummyExceptionHandlerCallbacks;
@@ -86,11 +90,15 @@ static void secondDummyInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unus
 
 static const char *secondDummyMonitorId(__unused void *context) { return "Second Dummy Monitor"; }
 
-static bool g_secondDummyEnabledState = false;
+static bool g_secondDummyRunning = false;
 // static const char *const g_secondEventID = "SecondEventID";
 
-static void secondDummySetEnabled(bool isEnabled, __unused void *context) { g_secondDummyEnabledState = isEnabled; }
-static bool secondDummyIsEnabled(__unused void *context) { return g_secondDummyEnabledState; }
+static bool secondDummyOnInstall(__unused void *context)
+{
+    g_secondDummyRunning = true;
+    return true;
+}
+static void secondDummyOnUninstall(__unused void *context) { g_secondDummyRunning = false; }
 
 static KSCrashMonitorAPI g_dummyMonitor = {};
 static KSCrashMonitorAPI g_secondDummyMonitor = {};
@@ -136,21 +144,21 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
     g_dummyMonitor.init = dummyInit;
     g_dummyMonitor.monitorId = dummyMonitorId;
     g_dummyMonitor.monitorFlags = dummyMonitorFlags;
-    g_dummyMonitor.setEnabled = dummySetEnabled;
-    g_dummyMonitor.isEnabled = dummyIsEnabled;
+    g_dummyMonitor.onInstall = dummyOnInstall;
+    g_dummyMonitor.onUninstall = dummyOnUninstall;
     g_dummyMonitor.addContextualInfoToEvent = dummyAddContextualInfoToEvent;
-    g_dummyMonitor.notifyPostSystemEnable = dummyNotifyPostSystemEnable;
-    g_dummyEnabledState = false;
-    g_dummyPostSystemEnabled = false;
+    g_dummyMonitor.notifyRunContextReady = dummyNotifyRunContextReady;
+    g_dummyRunning = false;
+    g_dummyRunContextReady = false;
     g_exceptionHandled = NO;
     // Second monitor
     memset(&g_secondDummyMonitor, 0, sizeof(g_secondDummyMonitor));
     kscma_initAPI(&g_secondDummyMonitor);
     g_secondDummyMonitor.init = secondDummyInit;
     g_secondDummyMonitor.monitorId = secondDummyMonitorId;
-    g_secondDummyMonitor.setEnabled = secondDummySetEnabled;
-    g_secondDummyMonitor.isEnabled = secondDummyIsEnabled;
-    g_secondDummyEnabledState = false;
+    g_secondDummyMonitor.onInstall = secondDummyOnInstall;
+    g_secondDummyMonitor.onUninstall = secondDummyOnUninstall;
+    g_secondDummyRunning = false;
 
     g_savedMonitorState = kscm_testcode_saveState();
     kscm_testcode_resetState();
@@ -200,41 +208,41 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
 - (void)testAddingAndActivatingMonitors
 {
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor), @"Monitor should be successfully added.");
-    kscm_enableMonitors();
-    XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after activation.");
+    kscm_installMonitors();
+    XCTAssertTrue(g_dummyRunning, @"The monitor should be running after activation.");
 }
 
-- (void)testNotifyPostSystemEnableFiresCallback
+- (void)testNotifyRunContextReadyFiresCallback
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
-    XCTAssertFalse(g_dummyPostSystemEnabled, @"Post-system-enable should not have fired yet.");
-    kscm_notifyPostSystemEnable();
-    XCTAssertTrue(g_dummyPostSystemEnabled, @"Post-system-enable callback should have fired.");
+    kscm_installMonitors();
+    XCTAssertFalse(g_dummyRunContextReady, @"Post-system-enable should not have fired yet.");
+    kscm_notifyRunContextReady();
+    XCTAssertTrue(g_dummyRunContextReady, @"Post-system-enable callback should have fired.");
 }
 
-- (void)testNotifyPostSystemEnableSkipsDisabledMonitors
+- (void)testNotifyRunContextReadySkipsMonitorsThatAreNotRunning
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
     // Don't enable — monitor stays disabled
-    XCTAssertFalse(g_dummyEnabledState);
-    kscm_notifyPostSystemEnable();
-    XCTAssertFalse(g_dummyPostSystemEnabled, @"Disabled monitors should not receive post-system-enable.");
+    XCTAssertFalse(g_dummyRunning);
+    kscm_notifyRunContextReady();
+    XCTAssertFalse(g_dummyRunContextReady, @"Disabled monitors should not receive post-system-enable.");
 }
 
 - (void)testDisablingAllMonitors
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
-    XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled before disabling.");
-    monitortest_disableAll();  // Disable all monitors
-    XCTAssertFalse(g_dummyMonitor.isEnabled(NULL), @"The monitor should be disabled after calling disable all.");
+    kscm_installMonitors();
+    XCTAssertTrue(g_dummyRunning, @"The monitor should be running before the uninstall.");
+    monitortest_uninstallAll();  // Uninstall all monitors
+    XCTAssertFalse(g_dummyRunning, @"The monitor should not be running after uninstalling all.");
 }
 
 - (void)testAddMonitorWithNullAPI
 {
     XCTAssertFalse(kscm_addPluginMonitor(NULL), @"Adding a NULL monitor should return false.");
-    kscm_enableMonitors();
+    kscm_installMonitors();
     // No assertion needed, just verifying no crash occurred
 }
 
@@ -242,21 +250,21 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
 {
     // Add the dummy monitor first
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor), @"Monitor should be successfully added.");
-    kscm_enableMonitors();
-    XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after adding.");
+    kscm_installMonitors();
+    XCTAssertTrue(g_dummyRunning, @"The monitor should be running after adding.");
 
     // Remove the dummy monitor
     monitortest_remove("Dummy Monitor");
-    XCTAssertFalse(g_dummyMonitor.isEnabled(NULL), @"The monitor should be disabled after removal.");
+    XCTAssertFalse(g_dummyRunning, @"The monitor should not be running after removal.");
     XCTAssertEqual(kscm_getMonitor("Dummy Monitor"), NULL);
 }
 
 #pragma mark - The monitors are fixed once enabled
 
-- (void)testNoMonitorIsAddedOnceTheMonitorsAreEnabled
+- (void)testNoMonitorIsAddedOnceTheMonitorsAreInstalled
 {
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
-    XCTAssertTrue(kscm_enableMonitors());
+    XCTAssertTrue(kscm_installMonitors());
 
     // The refusal asserts in debug builds; the seam turns that off for this test.
     kscmr_testcode_setMisuseAsserts(false);
@@ -265,29 +273,29 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
     kscmr_testcode_setMisuseAsserts(true);
 
     XCTAssertEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
-    XCTAssertFalse(g_secondDummyEnabledState);
+    XCTAssertFalse(g_secondDummyRunning);
 }
 
-- (void)testTheEnablePassRunsOnce
+- (void)testTheMonitorsAreInstalledOnce
 {
     g_dummyMonitor.monitorFlags = debuggerUnsafeMonitorFlags;
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_secondDummyMonitor));
-    XCTAssertTrue(kscm_enableMonitors());
+    XCTAssertTrue(kscm_installMonitors());
     // Stopped behind the system's back, so a second pass would have something to start.
-    g_secondDummyEnabledState = false;
+    g_secondDummyRunning = false;
 
     kscmr_testcode_setMisuseAsserts(false);
-    XCTAssertFalse(kscm_enableMonitors(), @"a second pass is refused");
+    XCTAssertFalse(kscm_installMonitors(), @"a second pass is refused");
     kscmr_testcode_setMisuseAsserts(true);
 
-    XCTAssertFalse(g_secondDummyEnabledState, @"the refused pass started nothing");
+    XCTAssertFalse(g_secondDummyRunning, @"the refused pass started nothing");
 }
 
-- (void)testATestCanStillAddOnceTheMonitorsAreEnabled
+- (void)testATestCanStillAddOnceTheMonitorsAreInstalled
 {
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
-    XCTAssertTrue(kscm_enableMonitors());
+    XCTAssertTrue(kscm_installMonitors());
 
     XCTAssertTrue(monitortest_addPlugin(&g_secondDummyMonitor));
     XCTAssertNotEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
@@ -315,7 +323,7 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
 {
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
     XCTAssertTrue(kscm_addPluginMonitor(&g_secondDummyMonitor));
-    XCTAssertTrue(kscm_enableMonitors());
+    XCTAssertTrue(kscm_installMonitors());
 
     kscmr_testcode_setMisuseAsserts(false);
     kscm_removeAllMonitors();
@@ -323,32 +331,32 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
 
     XCTAssertNotEqual(kscm_getMonitor("Dummy Monitor"), NULL);
     XCTAssertNotEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
-    XCTAssertTrue(g_dummyMonitor.isEnabled(NULL));
-    XCTAssertTrue(kscm_isMonitorEnabled("Second Dummy Monitor"));
+    XCTAssertTrue(g_dummyRunning);
+    XCTAssertTrue(kscm_isMonitorRunning("Second Dummy Monitor"));
 }
 
-static void neverStarts(__unused bool isEnabled, __unused void *context) {}
+static bool neverStarts(__unused void *context) { return false; }
 
 - (void)testAPassThatStartsNoMonitorThatCountsLeavesNothingRunning
 {
     // A built-in that cannot start, and a plugin that can. A plugin does not count toward the
     // pass's result, so the pass fails, and a failed pass must not leave the plugin running:
     // the install that asked is about to take every monitor back out.
-    g_dummyMonitor.setEnabled = neverStarts;
+    g_dummyMonitor.onInstall = neverStarts;
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
     g_secondDummyMonitor.monitorFlags = pluginMonitorFlags;
     XCTAssertTrue(kscm_addPluginMonitor(&g_secondDummyMonitor));
 
-    XCTAssertFalse(kscm_enableMonitors());
+    XCTAssertFalse(kscm_installMonitors());
 
-    XCTAssertFalse(g_secondDummyEnabledState, @"the plugin was stopped again");
-    XCTAssertFalse(kscm_isMonitorEnabled("Second Dummy Monitor"));
+    XCTAssertFalse(g_secondDummyRunning, @"the plugin was stopped again");
+    XCTAssertFalse(kscm_isMonitorRunning("Second Dummy Monitor"));
     kscm_removeAllMonitors();
     XCTAssertEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
     XCTAssertEqual(kscm_getMonitor("Dummy Monitor"), NULL);
 }
 
-- (void)testSetMonitorEnabledAppliesTheDebuggerMask
+- (void)testInstallingOneMonitorAppliesTheDebuggerMask
 {
     // Stated against ksdebug_isBeingTraced() so the test holds with or without a debugger attached.
     const bool expectedUnderMask = !ksdebug_isBeingTraced();
@@ -356,20 +364,20 @@ static void neverStarts(__unused bool isEnabled, __unused void *context) {}
     // Flags are read when a monitor is added, so each case registers it afresh.
     g_dummyMonitor.monitorFlags = debuggerUnsafeMonitorFlags;
     kscm_addPluginMonitor(&g_dummyMonitor);
-    monitortest_setEnabled("Dummy Monitor", true);
-    bool isEnabled = g_dummyEnabledState;
-    XCTAssertEqual(isEnabled, expectedUnderMask, @"A debugger-unsafe monitor stays disabled under a debugger");
-    monitortest_setEnabled("Dummy Monitor", false);
-    isEnabled = g_dummyEnabledState;
-    XCTAssertFalse(isEnabled);
+    monitortest_install("Dummy Monitor");
+    bool isRunning = g_dummyRunning;
+    XCTAssertEqual(isRunning, expectedUnderMask, @"A debugger-unsafe monitor is not installed under a debugger");
+    monitortest_uninstall("Dummy Monitor");
+    isRunning = g_dummyRunning;
+    XCTAssertFalse(isRunning);
     monitortest_remove("Dummy Monitor");
 
     // Control: a monitor without the flag enables either way.
     g_dummyMonitor.monitorFlags = dummyMonitorFlags;
     kscm_addPluginMonitor(&g_dummyMonitor);
-    monitortest_setEnabled("Dummy Monitor", true);
-    isEnabled = g_dummyEnabledState;
-    XCTAssertTrue(isEnabled);
+    monitortest_install("Dummy Monitor");
+    isRunning = g_dummyRunning;
+    XCTAssertTrue(isRunning);
     monitortest_remove("Dummy Monitor");
 }
 
@@ -378,7 +386,7 @@ static void neverStarts(__unused bool isEnabled, __unused void *context) {}
 - (void)testHandlingFatalException
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -392,13 +400,13 @@ static void neverStarts(__unused bool isEnabled, __unused void *context) {}
 
     dummyExceptionHandlerCallbacks.handle(ctx);  // Handle the exception
     XCTAssertTrue(g_exceptionHandled, @"The exception should have been handled by the event callback.");
-    XCTAssertFalse(g_dummyEnabledState, @"A fatal exception should disable the monitor");
+    XCTAssertFalse(g_dummyRunning, @"A fatal exception should uninstall the monitor");
 }
 
 - (void)testHandlingNonFatalException
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -412,13 +420,13 @@ static void neverStarts(__unused bool isEnabled, __unused void *context) {}
 
     dummyExceptionHandlerCallbacks.handle(ctx);  // Handle the exception
     XCTAssertTrue(g_exceptionHandled, @"The exception should have been handled by the event callback.");
-    XCTAssertTrue(g_dummyEnabledState, @"A non-fatal exception should not disable the monitor");
+    XCTAssertTrue(g_dummyRunning, @"A non-fatal exception should not uninstall the monitor");
 }
 
 - (void)testHeapAllocAsyncSafety
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -436,7 +444,7 @@ static void neverStarts(__unused bool isEnabled, __unused void *context) {}
 - (void)testHeapAllocNoAsyncSafety
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     KSCrash_MonitorContext *ctx = NULL;
     ctx = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(),
@@ -463,7 +471,7 @@ static atomic_int g_counter = 0;
 - (void)testThreadsStoppedToCaptureTraces
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     KSCrash_MonitorContext *ctx = NULL;
 
     // Reset counter to ensure clean state
@@ -528,7 +536,7 @@ static atomic_int g_counter = 0;
     // - clear shouldRecordThreads
 
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     KSCrash_MonitorContext *ctx = NULL;
 
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -562,7 +570,7 @@ static atomic_int g_counter = 0;
     // - clear shouldRecordThreads
 
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     KSCrash_MonitorContext *ctx = NULL;
 
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -592,7 +600,7 @@ static atomic_int g_counter = 0;
     // Unrelated exceptions after a non-fatal exception should process normally (not be delayed).
 
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     __block KSCrash_MonitorContext *ctx = NULL;
 
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -641,7 +649,7 @@ static atomic_int g_counter = 0;
     // stack, so any spin short enough for a crash path would expire long before it finished
     // and the event would proceed anyway: waiting would cost delay and buy no exclusion.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
 
     KSCrash_MonitorContext *inFlight = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(),
@@ -698,7 +706,7 @@ static atomic_int g_counter = 0;
     // resets its index once every slot is free, so a single leaked slot would keep the
     // index climbing and the run below would eventually be told to exit immediately.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
 
     KSCrash_MonitorContext *inFlight = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(),
@@ -711,7 +719,7 @@ static atomic_int g_counter = 0;
     for (int i = 0; i < 250; i++) {
         XCTAssertTrue([self yieldingEventFromAnotherThreadIsRefused], @"refusal %d", i);
     }
-    XCTAssertTrue(g_dummyEnabledState, @"Refusals must not trip the overload bail and disable monitors");
+    XCTAssertTrue(g_dummyRunning, @"Refusals must not trip the overload bail and uninstall monitors");
     dummyExceptionHandlerCallbacks.handle(inFlight);
 
     // More events than the slot table holds. Each frees its slot, so the index resets every
@@ -733,7 +741,7 @@ static atomic_int g_counter = 0;
     // recently, which can belong to a handler that is perfectly healthy, and a recrash
     // rewriting that file would destroy it.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
 
     KSCrash_MonitorContext *mine = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(), (KSCrash_ExceptionHandlingRequirements) { .shouldWriteReport = true });
@@ -773,7 +781,7 @@ static atomic_int g_counter = 0;
     // The handler crashed before it got as far as a report, so there is no file to turn
     // into a recrash report and the event is written as a report of its own instead.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
 
     KSCrash_MonitorContext *mine = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(), (KSCrash_ExceptionHandlingRequirements) { .shouldWriteReport = true });
@@ -794,7 +802,7 @@ static atomic_int g_counter = 0;
     // turns out to be a recrash is handled as a recrash rather than dropped, whatever a
     // report in flight would otherwise mean for it.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
 
     KSCrash_MonitorContext *inFlight = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(),
@@ -818,7 +826,7 @@ static atomic_int g_counter = 0;
     // The whole point of the gate: a hang the watchdog noticed, or any other capture nobody
     // asked for, steps aside rather than being written beside a report already in flight.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
 
     XCTAssertFalse([self yieldingEventFromAnotherThreadIsRefused],
                    @"With nothing in flight it should be written like any other event");
@@ -842,7 +850,7 @@ static atomic_int g_counter = 0;
 // the handler correctly uninstalls itself and sets shouldExitImmediately. However, the test
 // is inherently flaky because:
 // 1. Thread scheduling is non-deterministic - the order and timing of 1000 threads varies
-// 2. The `g_dummyEnabledState` check inside the thread block creates a race condition
+// 2. The `g_dummyRunning` check inside the thread block creates a race condition
 // 3. The assertion on `ctx->requirements.shouldExitImmediately` depends on which thread
 //    finishes last, which is unpredictable
 // The behavior is tested by testOverloadThreadHandlerFatal which is more deterministic
@@ -854,7 +862,7 @@ static atomic_int g_counter = 0;
     // ignored.
 
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     KSCrash_MonitorContext *ctx = NULL;
     __block _Atomic(int) exitImmediatelyCount = 0;
 
@@ -886,7 +894,7 @@ static atomic_int g_counter = 0;
                      dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
                  }];
     [self waitForGroup:group timeout:2.0];
-    XCTAssertFalse(g_dummyEnabledState);
+    XCTAssertFalse(g_dummyRunning);
     // At least some threads should have been told to exit immediately due to overload detection.
     // We can't assert on a specific count because thread scheduling is non-deterministic.
     XCTAssertGreaterThan(exitImmediatelyCount, 0, @"At least some threads should be told to exit immediately");
@@ -899,7 +907,7 @@ static atomic_int g_counter = 0;
 - (void)testHandleExceptionAddsContextualInfoFatal
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
 
@@ -915,7 +923,7 @@ static atomic_int g_counter = 0;
 - (void)testHandleExceptionAddsContextualInfoNonFatal
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
 
@@ -931,22 +939,21 @@ static atomic_int g_counter = 0;
 - (void)testHandleExceptionRestoresOriginalHandlers
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
-    XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after activation.");
+    kscm_installMonitors();
+    XCTAssertTrue(g_dummyRunning, @"The monitor should be running after activation.");
     KSCrash_MonitorContext *ctx = NULL;
     ctx = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(),
         (KSCrash_ExceptionHandlingRequirements) { .asyncSafety = false, .isFatal = true, .shouldWriteReport = true });
-    XCTAssertTrue(g_dummyMonitor.isEnabled(NULL),
-                  @"The monitor should still be enabled before fatal exception handling logic.");
+    XCTAssertTrue(g_dummyRunning, @"The monitor should still be enabled before fatal exception handling logic.");
     dummyExceptionHandlerCallbacks.handle(ctx);
-    XCTAssertFalse(g_dummyMonitor.isEnabled(NULL), @"The monitor should be disabled after handling a fatal exception.");
+    XCTAssertFalse(g_dummyRunning, @"The monitor should not be running after handling a fatal exception.");
 }
 
 - (void)testHandleExceptionReturnsResult
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -961,7 +968,7 @@ static atomic_int g_counter = 0;
 - (void)testFinalizeCalledForNonFatalWithFinalizeTrue
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     kscm_setFinalizeReportCallback(myFinalizeCallback);
     g_finalizeCalled = NO;
@@ -979,7 +986,7 @@ static atomic_int g_counter = 0;
 - (void)testFinalizeNotCalledForFatalWithFinalizeTrue
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     kscm_setFinalizeReportCallback(myFinalizeCallback);
     g_finalizeCalled = NO;
@@ -995,7 +1002,7 @@ static atomic_int g_counter = 0;
 - (void)testFinalizeNotCalledWithFinalizeFalse
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     kscm_setFinalizeReportCallback(myFinalizeCallback);
     g_finalizeCalled = NO;
@@ -1014,7 +1021,7 @@ static atomic_int g_counter = 0;
     // ObjC/JSON/file I/O. A remote subject's death is not this process's: nothing was
     // suspended and the reporter is healthy, so finalization may run.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     kscm_setFinalizeReportCallback(myFinalizeCallback);
     g_finalizeCalled = NO;
@@ -1038,7 +1045,7 @@ static atomic_int g_counter = 0;
 - (void)testRemoteSubjectDoesNotSuspendThreads
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
     atomic_store(&g_counter, 0);
@@ -1081,10 +1088,10 @@ static atomic_int g_counter = 0;
 }
 #endif
 
-- (void)testRemoteSubjectFatalDoesNotLatchFatalStateOrDisableMonitors
+- (void)testRemoteSubjectFatalDoesNotLatchFatalStateOrUninstallMonitors
 {
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
     KSCrash_MonitorContext *ctx = dummyExceptionHandlerCallbacks.notify(
@@ -1093,7 +1100,7 @@ static atomic_int g_counter = 0;
     XCTAssertFalse(kscm_testcode_isHandlingFatalException(),
                    @"A remote subject's fatal event must not mark this process as dying");
     dummyExceptionHandlerCallbacks.handle(ctx);
-    XCTAssertTrue(g_dummyEnabledState, @"A remote subject's fatal event must not disable this process's monitors");
+    XCTAssertTrue(g_dummyRunning, @"A remote subject's fatal event must not uninstall this process's monitors");
 
     // Control: a local fatal event latches, exactly as before.
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -1101,7 +1108,7 @@ static atomic_int g_counter = 0;
         (KSCrash_ExceptionHandlingRequirements) { .isFatal = true, .shouldWriteReport = true });
     XCTAssertTrue(kscm_testcode_isHandlingFatalException(), @"A local fatal event must latch the handler state");
     dummyExceptionHandlerCallbacks.handle(ctx);
-    XCTAssertFalse(g_dummyEnabledState, @"A local fatal event must still disable monitors");
+    XCTAssertFalse(g_dummyRunning, @"A local fatal event must still uninstall monitors");
 }
 
 - (void)testRemoteSubjectReachesTheReportPlan
@@ -1109,7 +1116,7 @@ static atomic_int g_counter = 0;
     // The is-writing and did-write report callbacks receive only the plan, not the monitor
     // context, so the plan is the only place they can tell whose death `isFatal` means.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
     KSCrash_MonitorContext *ctx = dummyExceptionHandlerCallbacks.notify(
@@ -1160,7 +1167,7 @@ static atomic_int g_counter = 0;
     // must not match a live slot; naming the thread still must, since that is a real
     // recrash for a fault delivered to a different handler thread.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
     const thread_t subject = (thread_t)ksthread_self();
@@ -1186,7 +1193,7 @@ static atomic_int g_counter = 0;
     // not match it and fabricate a recrash. Construct the hole: slot 0 freed while slot 1
     // is still active, so the next notify gets slot 2 with a zeroed slot below it.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
-    kscm_enableMonitors();
+    kscm_installMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
     KSCrash_MonitorContext *ctx1 = dummyExceptionHandlerCallbacks.notify(

@@ -20,12 +20,12 @@ On each launch, `ksruncontext_init()` reads the previous run's Lifecycle, Resour
 
 Monitor startup in `kscrash_install()` is four ordered steps:
 
-1. **`kscm_enableMonitors()`** — installs signal/Mach handlers, creates sidecars for the current run.
-2. **`kscm_notifyPostMonitorsEnabled()`** — monitors populate current-run sidecar data that RunContext needs (e.g., BootTime writes `kern.boottime` so reboot detection works, DiscSpace writes storage sizes).
+1. **`kscm_installMonitors()`** — sets signal/Mach handlers, creates sidecars for the current run.
+2. **`kscm_notifyAllMonitorsInstalled()`** — monitors populate current-run sidecar data that RunContext needs (e.g., BootTime writes `kern.boottime` so reboot detection works, DiscSpace writes storage sizes).
 3. **`ksruncontext_init(pathForRunID)`** — reads previous run's sidecars, compares against the now-complete current system state, and determines the termination reason.
-4. **`kscm_notifyPostSystemEnable()`** — tells monitors RunContext is ready so they can act on previous-run data (e.g., Termination injects a report, Memory checks for OOM).
+4. **`kscm_notifyRunContextReady()`** — tells monitors RunContext is ready so they can act on previous-run data (e.g., Termination injects a report, Memory checks for OOM).
 
-This order is load-bearing: monitors must be enabled before RunContext reads their sidecars, current-run data must be populated before RunContext compares against it, and RunContext must be populated before monitors try to read it. There is no combined "activate" call — each step is explicit.
+This order is load-bearing: monitors must be installed before RunContext reads their sidecars, current-run data must be populated before RunContext compares against it, and RunContext must be populated before monitors try to read it. There is no combined "activate" call — each step is explicit.
 
 ### Termination Reasons
 
@@ -76,5 +76,5 @@ Loads context for any run ID, not just the previous one. Takes the path resolver
 - `KSCrashRunContext.h/.m`: `KSCrashRunContext` struct, `ksruncontext_init()`, `ksruncontext_contextForRunID()`, `ksruncontext_previousRunContext()`
 - `KSTerminationReason.h/.c`: `KSTerminationReason` enum, `kstermination_reasonToString()`, `kstermination_producesReport()`
 - `KSTaskRole.h/.c` (KSCrashRecordingCore): `kstaskrole_current()`, `kstaskrole_forTask()` (failure-reporting, for corpse ports), `kstaskrole_toString()`, which query the Mach task role from the kernel
-- `KSCrashMonitor_Termination.h/.m`: The Termination monitor — reads RunContext in `notifyPostSystemEnable` and injects a retroactive report if needed
+- `KSCrashMonitor_Termination.h/.m`: The Termination monitor — reads RunContext in `notifyRunContextReady` and injects a retroactive report if needed
 - `KSCrashC.c`: Wires the four-step startup sequence in `kscrash_install()`

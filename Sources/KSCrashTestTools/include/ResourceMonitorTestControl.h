@@ -43,12 +43,12 @@ typedef struct {
     uint64_t dataProtectionUpdatedAtNs;
 } ResourceTestSnapshot;
 
-/** Enables the Resource monitor with its run sidecar at `sidecarPath`, for one test.
+/** Installs the Resource monitor with its run sidecar at `sidecarPath`, for one test.
  *  Pair with `resourcetest_disarm` in tearDown.
  */
 void resourcetest_arm(const char *sidecarPath);
 
-/** Disables the Resource monitor and drops its sidecar path. */
+/** Uninstalls the Resource monitor and drops its sidecar path. */
 void resourcetest_disarm(void);
 
 /** Reads the sidecar the monitor was armed with.

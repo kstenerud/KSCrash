@@ -172,7 +172,7 @@ final class KSCrashInstallTests: XCTestCase {
 
     func test_pluginEnable_readsKSCrashShared_withoutDeadlocking() throws {
         try TestInstall.ensure()
-        let seen = try XCTUnwrap(enableTimeConfigurationWitness, "the plugin's enable ran")
+        let seen = try XCTUnwrap(installTimeConfigurationWitness, "the plugin's enable ran")
         XCTAssertNil(seen, "install is not finished while plugins enable")
     }
 

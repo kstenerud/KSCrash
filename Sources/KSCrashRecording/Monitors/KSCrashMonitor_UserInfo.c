@@ -45,15 +45,9 @@
 // Delivery-time only: the live store belongs to the Swift metadata layer,
 // which writes the run sidecar this monitor stitches.
 
-static bool g_isEnabled = false;
-
 static void monitorInit(__unused KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context) {}
 
 static const char *monitorId(__unused void *context) { return KSUSERINFO_MONITOR_ID; }
-
-static void setEnabled(bool isEnabled, __unused void *context) { g_isEnabled = isEnabled; }
-
-static bool isEnabled(__unused void *context) { return g_isEnabled; }
 
 KSCrashMonitorAPI *kscm_userinfo_getAPI(void)
 {
@@ -61,8 +55,6 @@ KSCrashMonitorAPI *kscm_userinfo_getAPI(void)
     if (kscma_initAPI(&api)) {
         api.init = monitorInit;
         api.monitorId = monitorId;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled;
         api.createStitchedReport = kscm_userinfo_createStitchedReport;
         api.priority = KSCrashStitchPriorityUserInfo;
     }

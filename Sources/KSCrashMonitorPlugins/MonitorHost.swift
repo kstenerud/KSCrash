@@ -34,7 +34,8 @@ import KSCrashSwiftCore
 /// A monitor's typed connection to the exception-handling pipeline, injected through
 /// `CrashMonitor.init(host:configuration:)`.
 ///
-/// The host goes live when the bridge installs; before then `handle` throws `.notInstalled` and
+/// The host goes live when the bridge is added to the pipeline; before then `handle` throws
+/// `.notRegistered` and
 /// the sidecar accessors return nil.
 public struct MonitorHost<Payload>: Sendable {
     /// The bridge, which owns the callbacks and the api identity. Unowned
@@ -48,8 +49,8 @@ public struct MonitorHost<Payload>: Sendable {
 
     public enum EventError: Error {
         /// The event was raised before the monitor's bridge joined the pipeline, so there
-        /// was nothing to raise it to. A caller error: wait for installation.
-        case notInstalled
+        /// was nothing to raise it to. A caller error: wait for the install.
+        case notRegistered
         /// A report was already being written and this event declared
         /// ``EventRequirements/yieldsToReportInFlight``, so it was dropped.
         ///
@@ -128,7 +129,7 @@ public struct MonitorHost<Payload>: Sendable {
         if requirements.shouldRecordAllThreads != 0 && !kscexc_isRemoteSubject(requirements) {
             throw EventError.suspendsThisProcess
         }
-        guard let callbacks = bridge.callbacks else { throw EventError.notInstalled }
+        guard let callbacks = bridge.callbacks else { throw EventError.notRegistered }
         guard let context = callbacks.notify(offendingThread ?? thread_t(MACH_PORT_NULL), requirements) else {
             throw EventError.refused
         }

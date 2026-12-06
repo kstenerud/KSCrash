@@ -31,7 +31,7 @@ import KSCrashReportModel
 import KSCrashSwiftCore
 import os
 
-/// A monitor that records metadata into its own run sidecar while enabled and
+/// A monitor that records metadata into its own run sidecar while running and
 /// stitches it into the report's system section at delivery. Nothing runs at
 /// crash time; the sidecar on disk is the record.
 public final class SidecarMetadataMonitorPlugin: MonitorPlugin, @unchecked Sendable {
@@ -49,13 +49,12 @@ public final class SidecarMetadataMonitorPlugin: MonitorPlugin, @unchecked Senda
     private let stitch: @Sendable (any MetadataStore, NSMutableDictionary) -> Void
     private let state = UnfairLock(State())
 
-    /// The last state the system set, read by the poller and the `isEnabled`
-    /// slot. The system holds the plugin's enabled state itself and never asks
-    /// this one on the crash path.
-    private let enabled = AtomicFlag()
+    /// Set between install and uninstall, for the poller: a fire already in
+    /// flight when the poller is stopped checks it and does nothing.
+    private let isRunning = AtomicFlag()
 
     /// `record` writes the current values into the store; `poller` (when set)
-    /// repeats it while enabled; `stitch` merges the sidecar's values into the
+    /// repeats it while running; `stitch` merges the sidecar's values into the
     /// report's system section at delivery.
     public init(
         monitorID: String,
@@ -83,13 +82,13 @@ public final class SidecarMetadataMonitorPlugin: MonitorPlugin, @unchecked Senda
             context.map { SidecarMetadataMonitorPlugin.from($0).monitorID }
         }
         // Plugins never count toward the registry's any-monitor-active
-        // gate: install success must not hinge on a plugin enabling.
+        // gate: install success must not hinge on a plugin starting.
         api.pointee.monitorFlags = { _ in .plugin }
-        api.pointee.setEnabled = { enabled, context in
-            context.map { SidecarMetadataMonitorPlugin.from($0).setEnabled(enabled) }
+        api.pointee.onInstall = { context in
+            context.map { SidecarMetadataMonitorPlugin.from($0).install() } ?? false
         }
-        api.pointee.isEnabled = { context in
-            context.map { SidecarMetadataMonitorPlugin.from($0).enabled.value } ?? false
+        api.pointee.onUninstall = { context in
+            context.map { SidecarMetadataMonitorPlugin.from($0).uninstall() }
         }
         api.pointee.createStitchedReport = { reportDict, sidecarPath, scope, context in
             guard let reportDict, let context else { return nil }
@@ -109,24 +108,27 @@ public final class SidecarMetadataMonitorPlugin: MonitorPlugin, @unchecked Senda
         Unmanaged<SidecarMetadataMonitorPlugin>.fromOpaque(context).takeUnretainedValue()
     }
 
-    private func setEnabled(_ enabled: Bool) {
+    private func uninstall() {
         state.withLock { state in
-            guard enabled != self.enabled.value else { return }
-            if !enabled {
-                state.poller?.stop()
-                state.poller = nil
-                state.store = nil
-                self.enabled.value = false
-                return
-            }
+            guard isRunning.value else { return }
+            state.poller?.stop()
+            state.poller = nil
+            state.store = nil
+            isRunning.value = false
+        }
+    }
+
+    private func install() -> Bool {
+        state.withLock { state in
+            guard !isRunning.value else { return true }
             guard let provider = state.sidecarPathProvider else {
-                os_log(.error, "%{public}@ cannot enable: no run sidecar path provider", String(cString: monitorID))
-                return
+                os_log(.error, "%{public}@ cannot install: no run sidecar path provider", String(cString: monitorID))
+                return false
             }
             var path = [CChar](repeating: 0, count: Int(KSFU_MAX_PATH_LENGTH))
             guard provider(monitorID, &path, path.count) else {
-                os_log(.error, "%{public}@ cannot enable: no run sidecar path", String(cString: monitorID))
-                return
+                os_log(.error, "%{public}@ cannot install: no run sidecar path", String(cString: monitorID))
+                return false
             }
             let config = KSKVSConfig(initialCapacity: 512)
             let store: SidecarMetadata
@@ -134,30 +136,31 @@ public final class SidecarMetadataMonitorPlugin: MonitorPlugin, @unchecked Senda
                 store = try SidecarMetadata.creating(at: String(nulTerminated: path), config: config)
             } catch {
                 os_log(
-                    .error, "%{public}@ cannot enable: sidecar store failed to open: %{public}@",
+                    .error, "%{public}@ cannot install: sidecar store failed to open: %{public}@",
                     String(cString: monitorID), String(describing: error))
-                return
+                return false
             }
             state.store = store
-            self.enabled.value = true
+            isRunning.value = true
             record(store)
             if let makePoller {
                 if let poller = makePoller({ [weak self] in self?.recordCurrent() }) {
                     poller.start()
                     state.poller = poller
                 } else {
-                    // The enable-time sample above still stands; it just never refreshes.
+                    // The install-time sample above still stands; it just never refreshes.
                     os_log(
-                        .error, "%{public}@: no poller; recorded once at enable, never re-sampled",
+                        .error, "%{public}@: no poller; recorded once at install, never re-sampled",
                         String(cString: monitorID))
                 }
             }
+            return true
         }
     }
 
     private func recordCurrent() {
         state.withLock { state in
-            guard enabled.value, let store = state.store else { return }
+            guard isRunning.value, let store = state.store else { return }
             record(store)
         }
     }

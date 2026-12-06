@@ -47,9 +47,13 @@ extern KSCrashInstallErrorCode kscrash_testcode_exchangeInstallState(bool instal
 
 static const char *pluginMonitorId(__unused void *context) { return "TestPlugin"; }
 static KSCrashMonitorFlag pluginMonitorFlags(__unused void *context) { return KSCrashMonitorFlagPlugin; }
-static bool g_pluginEnabled = false;
-static void pluginSetEnabled(bool enabled, __unused void *context) { g_pluginEnabled = enabled; }
-static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
+static bool g_pluginRunning = false;
+static bool pluginOnInstall(__unused void *context)
+{
+    g_pluginRunning = true;
+    return true;
+}
+static void pluginOnUninstall(__unused void *context) { g_pluginRunning = false; }
 
 @interface KSCrashMonitorSelection_Tests : XCTestCase
 @end
@@ -251,8 +255,8 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     kscma_initAPI(&api);
     api.monitorId = pluginMonitorId;
     api.monitorFlags = pluginMonitorFlags;
-    api.setEnabled = pluginSetEnabled;
-    api.isEnabled = pluginIsEnabled;
+    api.onInstall = pluginOnInstall;
+    api.onUninstall = pluginOnUninstall;
     XCTAssertTrue(kscrash_testcode_setPluginMonitors(&api, 1));
     XCTAssertNotEqual(kscm_getMonitor("TestPlugin"), NULL);
     XCTAssertNotEqual(kscm_getMonitor("UserReported"), NULL);
@@ -261,7 +265,7 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
 
     XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
     XCTAssertEqual(kscm_getMonitor("UserReported"), NULL);
-    XCTAssertFalse(g_pluginEnabled);
+    XCTAssertFalse(g_pluginRunning);
 }
 
 - (void)testARefusedPluginFailsTheInstallInsteadOfSilentlyDroppingIt
@@ -276,8 +280,8 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
         kscma_initAPI(&apis[i]);
         apis[i].monitorId = pluginMonitorId;
         apis[i].monitorFlags = pluginMonitorFlags;
-        apis[i].setEnabled = pluginSetEnabled;
-        apis[i].isEnabled = pluginIsEnabled;
+        apis[i].onInstall = pluginOnInstall;
+        apis[i].onUninstall = pluginOnUninstall;
     }
     // A context of its own is what makes the second a different monitor from the first.
     static char secondContext;

@@ -53,10 +53,8 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 - (void)testInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_user_getAPI();
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
+    api->onUninstall(NULL);
 }
 
 @end

@@ -56,17 +56,16 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
         lock.withLock { $0.callbacks }
     }
 
-    /// Whether the system has the monitor registered under this bridge's id enabled.
-    var isEnabled: Bool { kscm_isMonitorEnabled(monitorIdC) }
-
-    /// True once the pipeline has connected (install ran); handle() refuses before then.
-    var isInstalled: Bool { lock.withLock { $0.callbacks != nil } }
+    /// True once the bridge has been added to the pipeline; handle() refuses before then. It
+    /// says nothing about whether the monitor is running.
+    var isRegistered: Bool { lock.withLock { $0.callbacks != nil } }
 
     // Type-erased hooks, filled by Monitor<M> at init. All run on whatever thread the
     // pipeline calls the C table from.
-    fileprivate var enabledChangeHandler: (Bool) -> Void = { _ in }
-    fileprivate var monitorsDidEnableHandler: () -> Void = {}
-    fileprivate var systemDidEnableHandler: () -> Void = {}
+    fileprivate var installHandler: () -> Bool = { true }
+    fileprivate var uninstallHandler: () -> Void = {}
+    fileprivate var allMonitorsDidInstallHandler: () -> Void = {}
+    fileprivate var runContextDidBecomeReadyHandler: () -> Void = {}
     fileprivate var writeSectionHandler:
         (UnsafePointer<KSCrash_MonitorContext>?, UnsafePointer<ReportWriter>?) -> Void = {
             _, _ in
@@ -103,19 +102,18 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
                     monitorFlags: { context in
                         MonitorCore.from(context)?.flags ?? []
                     },
-                    setEnabled: { isEnabled, context in
-                        // The system calls this only when the state changes.
-                        MonitorCore.from(context)?.enabledChangeHandler(isEnabled)
+                    onInstall: { context in
+                        MonitorCore.from(context)?.installHandler() ?? false
                     },
-                    isEnabled: { context in
-                        MonitorCore.from(context)?.isEnabled ?? false
+                    onUninstall: { context in
+                        MonitorCore.from(context)?.uninstallHandler()
                     },
                     addContextualInfoToEvent: nil,
-                    notifyPostMonitorsEnabled: { context in
-                        MonitorCore.from(context)?.monitorsDidEnableHandler()
+                    notifyAllMonitorsInstalled: { context in
+                        MonitorCore.from(context)?.allMonitorsDidInstallHandler()
                     },
-                    notifyPostSystemEnable: { context in
-                        MonitorCore.from(context)?.systemDidEnableHandler()
+                    notifyRunContextReady: { context in
+                        MonitorCore.from(context)?.runContextDidBecomeReadyHandler()
                     },
                     writeInReportSection: { eventContext, writer, context in
                         MonitorCore.from(context)?.writeSectionHandler(eventContext, writer)
@@ -139,9 +137,8 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
     deinit {
         // The registry's copy of the table carries this bridge as its context, so releasing the
         // bridge while still registered leaves the next event calling into freed memory,
-        // possibly in a crash handler. Asking the registry is the real question; `isInstalled`
-        // stays true after a correct removal, which only calls setEnabled(false) on the way
-        // out.
+        // possibly in a crash handler. Asking the registry is the real question; `isRegistered`
+        // stays true after a correct removal, which only calls onUninstall on the way out.
         assert(
             kscm_getMonitor(monitorIdC)?.pointee.context != api.pointee.context,
             "a monitor bridge was released while still registered; bridges must outlive their registration")
@@ -153,8 +150,8 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
 
 /// Hosts a `CrashMonitor` on the C monitor pipeline. Register it with `MyMonitor.plugin(...)`,
 /// or pass its `api` to an install function directly. The monitor is instantiated with the
-/// bridge and reachable via `monitor` right away; `isInstalled` reports whether the pipeline
-/// has connected yet.
+/// bridge and reachable via `monitor` right away; `isRegistered` reports whether it has been
+/// added to the pipeline yet.
 public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
 
     /// Backing storage for `monitor`, set before `init` returns. Not a `let`, because building
@@ -164,8 +161,9 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
     /// The hosted monitor.
     public var monitor: M { _monitor }
 
-    /// True once the pipeline has connected (install ran); `host.handle` refuses before then.
-    public override var isInstalled: Bool { super.isInstalled }
+    /// True once the bridge has been added to the pipeline; `host.handle` refuses before then.
+    /// It says nothing about whether the monitor is running.
+    public override var isRegistered: Bool { super.isRegistered }
 
     /// Hosts `type`, instantiating it immediately with `configuration`.
     public init(_ type: M.Type, _ configuration: M.Configuration) {
@@ -182,14 +180,17 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
 
         // The bridge outlives the hooks' every invocation; unowned avoids the cycle
         // bridge → hook → bridge.
-        enabledChangeHandler = { [unowned self] isEnabled in
-            self.monitor.enabledDidChange(isEnabled)
+        installHandler = { [unowned self] in
+            self.monitor.install()
         }
-        monitorsDidEnableHandler = { [unowned self] in
-            self.monitor.monitorsDidEnable()
+        uninstallHandler = { [unowned self] in
+            self.monitor.uninstall()
         }
-        systemDidEnableHandler = { [unowned self] in
-            self.monitor.systemDidEnable()
+        allMonitorsDidInstallHandler = { [unowned self] in
+            self.monitor.allMonitorsDidInstall()
+        }
+        runContextDidBecomeReadyHandler = { [unowned self] in
+            self.monitor.runContextDidBecomeReady()
         }
 
         // A monitor declares report work by conformance, so the C hook it does not implement

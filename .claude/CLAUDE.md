@@ -40,8 +40,8 @@ configuration, such as turning off reports of hangs that did not end the app.
 ## Event Settings Principle
 
 An event uses the settings from when it started. A change made while it is in
-progress (a setting flipped, its monitor disabled) applies to the next event,
-never to the one in flight: a hang that started with the watchdog enabled
+progress (a setting flipped, its monitor uninstalled) applies to the next event,
+never to the one in flight: a hang that started with the watchdog installed
 finishes as though it still were. An event captures what it needs at its start,
 so nothing has to record updated state at its end to work out what to do.
 

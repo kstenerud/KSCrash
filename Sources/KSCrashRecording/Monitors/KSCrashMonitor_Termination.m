@@ -47,8 +47,6 @@
 
 static const char *const kMonitorName = "Termination";
 
-static atomic_bool g_isEnabled = false;
-
 /** Whether this reason requires stitching an injected report from the Termination monitor. */
 static bool needsStitch(KSTerminationReason reason)
 {
@@ -135,17 +133,7 @@ static void injectReport(const char *lastRunID, const KSCrash_LifecycleData *lif
 
 static const char *monitorId(__unused void *context) { return kMonitorName; }
 
-static void setEnabled(bool isEnabled, __unused void *context)
-{
-    bool expected = !isEnabled;
-    if (!atomic_compare_exchange_strong(&g_isEnabled, &expected, isEnabled)) {
-        return;
-    }
-}
-
-static bool isEnabled_func(__unused void *context) { return atomic_load(&g_isEnabled); }
-
-static void notifyPostSystemEnable(__unused void *context)
+static void notifyRunContextReady(__unused void *context)
 {
     const KSCrashRunContext *ctx = ksruncontext_previousRunContext();
     if (!needsStitch(ctx->terminationReason) || !ctx->lifecycleValid) {
@@ -160,9 +148,7 @@ KSCrashMonitorAPI *kscm_termination_getAPI(void)
     static KSCrashMonitorAPI api = { 0 };
     if (kscma_initAPI(&api)) {
         api.monitorId = monitorId;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled_func;
-        api.notifyPostSystemEnable = notifyPostSystemEnable;
+        api.notifyRunContextReady = notifyRunContextReady;
     }
     return &api;
 }

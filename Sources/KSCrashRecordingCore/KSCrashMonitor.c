@@ -255,22 +255,22 @@ void kscm_setFinalizeReportCallback(void (*onFinalize)(struct KSCrash_MonitorCon
     g_state.onFinalizeReport = onFinalize;
 }
 
-bool kscm_enableMonitors(void)
+bool kscm_installMonitors(void)
 {
     init();
-    return kscmr_enableMonitors(&g_state.monitors);
+    return kscmr_installMonitors(&g_state.monitors);
 }
 
-void kscm_notifyPostMonitorsEnabled(void)
+void kscm_notifyAllMonitorsInstalled(void)
 {
     init();
-    kscmr_notifyPostMonitorsEnabled(&g_state.monitors);
+    kscmr_notifyAllMonitorsInstalled(&g_state.monitors);
 }
 
-void kscm_notifyPostSystemEnable(void)
+void kscm_notifyRunContextReady(void)
 {
     init();
-    kscmr_notifyPostSystemEnable(&g_state.monitors);
+    kscmr_notifyRunContextReady(&g_state.monitors);
 }
 
 void kscm_removeAllMonitors(void)
@@ -318,7 +318,7 @@ static KSCrash_MonitorContext *notifyException(const mach_port_t offendingThread
     // Admission for an event that would rather be dropped than share happens before a
     // handler slot is taken. A slot's index is only reclaimed once every slot is free, so
     // refusals arriving while another report is still open would march the index toward the
-    // overload bail and eventually disable the monitors, which is a steep price for an
+    // overload bail and eventually uninstall the monitors, which is a steep price for an
     // event we are choosing not to write. A recrash goes the long way round instead and is
     // handled below, since our own handler crashing is never optional. That test reads the
     // slots without taking one, so a slot appearing in the moment between it and the
@@ -347,7 +347,7 @@ static KSCrash_MonitorContext *notifyException(const mach_port_t offendingThread
         // threads to cause exceptions at the exact same time, flooding our handler.
         // Drop the exception and disable future crash handling to give at least some
         // of the in-progress exceptions a chance to be reported.
-        kscmr_disableAsyncSafeMonitors(&g_state.monitors);
+        kscmr_uninstallAsyncSafeMonitors(&g_state.monitors);
         return &g_state.exitImmediatelyContext;
     }
 
@@ -444,7 +444,7 @@ static void handleException(struct KSCrash_MonitorContext *ctx, KSCrash_ReportRe
         *result = localResult;
     }
 
-    // Resume suspended threads before disabling monitors.
+    // Resume suspended threads before uninstalling monitors.
     // This must happen first because monitor cleanup (e.g., Watchdog dealloc)
     // may need to synchronize with threads that were suspended.
     ksmc_resumeEnvironment(&ctx->suspendedThreads, &ctx->suspendedThreadsCount);
@@ -454,7 +454,7 @@ static void handleException(struct KSCrash_MonitorContext *ctx, KSCrash_ReportRe
     // A remote subject's fatal event doesn't end this process, so its monitors stay armed.
     if (kscexc_isLocallyFatal(ctx->requirements)) {
         KSLOG_DEBUG("Exception is fatal. Restoring original handlers.");
-        kscmr_disableAsyncSafeMonitors(&g_state.monitors);
+        kscmr_uninstallAsyncSafeMonitors(&g_state.monitors);
     }
 
     endHandlingException(ctx->threadHandlerIndex);
@@ -507,10 +507,10 @@ bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api)
     return false;
 }
 
-bool kscm_isMonitorEnabled(const char *monitorId)
+bool kscm_isMonitorRunning(const char *monitorId)
 {
     init();
-    return kscmr_isMonitorEnabled(&g_state.monitors, monitorId);
+    return kscmr_isMonitorRunning(&g_state.monitors, monitorId);
 }
 
 const KSCrashMonitorAPI *kscm_getMonitor(const char *monitorId)
@@ -560,8 +560,8 @@ void kscm_setSummarySidecarPathProvider(KSCrashSummarySidecarPathProviderFunc pr
 // ============================================================================
 
 // The install fixes the monitors for the run, so nothing outside a test changes them once they
-// are enabled. A test does, to try one monitor on its own or to add its monitor to a process
-// another suite installed; these four are how.
+// are installed. A test does, to try one monitor on its own or to add its monitor to a process
+// another suite installed; these five are how.
 
 __attribute__((unused))  // For tests. Declared as extern in MonitorTestControl
 bool kscm_testcode_addPluginMonitor(const KSCrashMonitorAPI *api)
@@ -581,17 +581,24 @@ void kscm_testcode_removeMonitor(const char *monitorId)
 }
 
 __attribute__((unused))  // For tests. Declared as extern in MonitorTestControl
-void kscm_testcode_setMonitorEnabled(const char *monitorId, bool isEnabled)
+void kscm_testcode_installMonitor(const char *monitorId)
 {
     init();
-    kscmr_setMonitorEnabled(&g_state.monitors, monitorId, isEnabled);
+    kscmr_installMonitor(&g_state.monitors, monitorId);
 }
 
 __attribute__((unused))  // For tests. Declared as extern in MonitorTestControl
-void kscm_testcode_disableAllMonitors(void)
+void kscm_testcode_uninstallMonitor(const char *monitorId)
 {
     init();
-    kscmr_disableAllMonitors(&g_state.monitors);
+    kscmr_uninstallMonitor(&g_state.monitors, monitorId);
+}
+
+__attribute__((unused))  // For tests. Declared as extern in MonitorTestControl
+void kscm_testcode_uninstallAllMonitors(void)
+{
+    init();
+    kscmr_uninstallAllMonitors(&g_state.monitors);
 }
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase
@@ -603,13 +610,13 @@ void kscm_testcode_resetState(void)
 }
 
 /** Everything a suite that resets the core must hand back: the registry and
- *  callbacks, plus which registered monitors were enabled at the time.
+ *  callbacks, plus which registered monitors were running at the time.
  */
 struct KSCrashMonitorSavedState {
     __typeof__(g_state) state;
     KSCrash_ExceptionHandlerCallbacks exceptionCallbacks;
     bool initialized;
-    bool enabled[KSCRASH_MONITOR_API_COUNT];
+    bool running[KSCRASH_MONITOR_API_COUNT];
 };
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase
@@ -623,43 +630,40 @@ kscm_testcode_saveState(void)
     saved->initialized = g_initialized;
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         const KSCrashMonitorEntry *entry = &g_state.monitors.entries[i];
-        saved->enabled[i] =
-            entry->state == KSCrashMonitorEntryLive && kscmr_isMonitorEnabled(&g_state.monitors, entry->monitorId);
+        saved->running[i] =
+            entry->state == KSCrashMonitorEntryLive && kscmr_isMonitorRunning(&g_state.monitors, entry->monitorId);
     }
-    // The suite runs against a quiet core: whatever is live stays off until restore.
-    kscmr_disableAllMonitors(&g_state.monitors);
+    // The suite runs against a quiet core: whatever is live stays uninstalled until restore.
+    kscmr_uninstallAllMonitors(&g_state.monitors);
     return saved;
 }
 
 /** Puts back what kscm_testcode_saveState captured and frees it. The monitors the
- *  suite registered are disabled first; the saved ones that were enabled are enabled again.
+ *  suite registered are uninstalled first; the saved ones that were running are installed
+ *  again.
  */
 __attribute__((unused))  // For tests. Declared as extern in TestCase
 void kscm_testcode_restoreState(struct KSCrashMonitorSavedState *saved)
 {
-    kscmr_disableAllMonitors(&g_state.monitors);
+    kscmr_uninstallAllMonitors(&g_state.monitors);
     memcpy(&g_state, &saved->state, sizeof(g_state));
     g_exceptionCallbacks = saved->exceptionCallbacks;
     g_initialized = saved->initialized;
-    // The copy was taken before the save disabled everything, so it holds each plugin as enabled
-    // while the plugin itself was told otherwise. Start them from off, so the loop below turns
-    // them back on and tells them.
+    // The copy was taken before the save uninstalled everything, so it holds each monitor as
+    // running while the monitor itself was told to stop. Start them from stopped, so the loop
+    // below installs them again.
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
-        KSCrashMonitorEntry *entry = &g_state.monitors.entries[i];
-        if (entry->kind == KSCrashMonitorKindPlugin) {
-            atomic_store(&entry->isEnabled, false);
-        }
+        atomic_store(&g_state.monitors.entries[i].isRunning, false);
     }
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         const KSCrashMonitorEntry *entry = &g_state.monitors.entries[i];
         const KSCrashMonitorAPI *api = &entry->api;
-        if (saved->enabled[i] && entry->state == KSCrashMonitorEntryLive &&
-            !kscmr_isMonitorEnabled(&g_state.monitors, entry->monitorId)) {
+        if (saved->running[i] && entry->state == KSCrashMonitorEntryLive) {
             // Re-init first: the suite may have re-inited the monitor with its own callbacks.
             if (api->init != NULL) {
                 api->init(&g_exceptionCallbacks, api->context);
             }
-            kscmr_setMonitorEnabled(&g_state.monitors, entry->monitorId, true);
+            kscmr_installMonitor(&g_state.monitors, entry->monitorId);
         }
     }
     free(saved);

@@ -43,6 +43,6 @@ final class PublicSurfaceTests: XCTestCase {
     func testPluginRegistrationShapeCompilesAndInstantiates() {
         let bridge = ThirdPartyMonitor.plugin(.init(flag: true))
         XCTAssertTrue(bridge.monitor.configuration.flag)
-        XCTAssertFalse(bridge.isInstalled)
+        XCTAssertFalse(bridge.isRegistered)
     }
 }
