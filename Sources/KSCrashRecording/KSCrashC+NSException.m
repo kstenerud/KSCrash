@@ -32,20 +32,20 @@
 #import "KSCrashMonitor_NSException+Private.h"
 #import "KSLogger.h"
 
-// The NSException monitor hands over its reporter when it is enabled; the
-// entry point below is the only consumer. Written by monitor enable and read
+// The NSException monitor hands over its reporter when it is installed; the
+// entry point below is the only consumer. Written by the monitor's install and read
 // from any reporting thread, so the handoff is an acquire/release atomic.
 static KSCrashCustomNSExceptionReporter *_Atomic g_reporter;
 
-static void onNSExceptionHandlingEnabled(__unused NSUncaughtExceptionHandler *uncaughtExceptionHandler,
-                                         KSCrashCustomNSExceptionReporter *reporter)
+static void onNSExceptionHandlingInstalled(__unused NSUncaughtExceptionHandler *uncaughtExceptionHandler,
+                                           KSCrashCustomNSExceptionReporter *reporter)
 {
     atomic_store_explicit(&g_reporter, reporter, memory_order_release);
 }
 
 __attribute__((constructor)) static void kscrash_nsexception_register(void)
 {
-    kscm_nsexception_setOnEnabledHandler(onNSExceptionHandlingEnabled);
+    kscm_nsexception_setOnInstalledHandler(onNSExceptionHandlingInstalled);
 }
 
 void kscrash_reportNSException(NSException *exception, bool logAllThreads,

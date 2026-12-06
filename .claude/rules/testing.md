@@ -27,10 +27,10 @@ The suites share the process politely; keep it that way:
   the process to itself (its own bundle under xcodebuild). When it loses the
   race it attaches its bridge to the winning install's live pipeline and
   reads reports back from that install's report area instead of its own.
-- An install fixes the monitors once they are enabled, so a test that adds, removes, enables
-  or disables a monitor does it through `MonitorTestControl.h` in `KSCrashTestTools`
-  (`monitortest_addPlugin`, `monitortest_remove`, `monitortest_setEnabled`,
-  `monitortest_disableAll`). The plain `kscm_addPluginMonitor` is refused in a process
+- An install fixes the monitors once they are installed, so a test that adds, removes,
+  installs or uninstalls a monitor does it through `MonitorTestControl.h` in
+  `KSCrashTestTools` (`monitortest_addPlugin`, `monitortest_remove`, `monitortest_install`,
+  `monitortest_uninstall`, `monitortest_uninstallAll`). The plain `kscm_addPluginMonitor` is refused in a process
   another suite installed, and the refusal asserts, which ends the whole run.
 - Tests that only need a run id never install: they seed it through
   `kscrash_testcode_setRunID`.

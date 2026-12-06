@@ -11,10 +11,10 @@ them. When a decision changes or a new one is made, it is recorded here.
 - **No plugin code runs inside a crash handler, except its event hook.** A crash
   handler cannot touch the Swift runtime ("this can be within a signal call and
   we can't touch swift during that time"), and a plugin may be Swift. So inside a
-  crash handler the system never asks a plugin anything: not whether it is
-  enabled, not its flags, not its id. The one plugin callback that runs there is
+  crash handler the system never asks a plugin anything: not its flags, not its
+  id. The one plugin callback that runs there is
   `addContextualInfoToEvent`, which must be async-signal-safe C, and which may be
-  NULL. `kscmr_disableAsyncSafeMonitors` only ever considers built-ins.
+  NULL. `kscmr_uninstallAsyncSafeMonitors` only ever considers built-ins.
 - **No plugin Swift runs while this process's threads are suspended.** That is
   the same hazard as a crash handler: a suspended thread can hold a lock the
   Swift code needs. `MonitorHost.handle` refuses an event that would record
@@ -35,14 +35,15 @@ them. When a decision changes or a new one is made, it is recorded here.
   A monitor cannot opt in or out by declaring flags. `KSCrashMonitorKind` is an
   enum so more kinds can follow.
 - **Built in and async-safe are different things.** `KSCrashMonitorFlagAsyncSafe`
-  still means only that a monitor's `setEnabled` is safe in a crash handler, which
-  is what picks the monitors disabled on a fatal event. Being built in is what
-  lets a monitor's callbacks run on the crash path at all. Limiting the crash path
-  to async-safe monitors would stop Lifecycle recording `cleanExit` for a crash.
+  means only that a monitor's `onUninstall` is safe in a crash handler, which
+  is what picks the monitors uninstalled on a fatal event. Being built in is
+  what lets a monitor's callbacks run on the crash path at all. Limiting the
+  crash path to async-safe monitors would stop Lifecycle recording `cleanExit`
+  for a crash.
 - **The system asks a monitor about itself once, when it is added.** Each entry
   holds its own copy of the monitor's table, its id (a fixed char array) and its
-  flags, plus its kind and, for a plugin, its enabled state. Nothing calls
-  `monitorId` or `monitorFlags` on a registered monitor again: lookups, the enable
+  flags, plus its kind and whether it is running. Nothing calls
+  `monitorId` or `monitorFlags` on a registered monitor again: lookups, the install
   pass, the crash path and the store's stitch walk (`KSCrashStitchableMonitor`)
   all read the copy. The places that still call a table directly only ever reach
   a built-in's static C table (install's reserved-id check,
@@ -58,8 +59,8 @@ them. When a decision changes or a new one is made, it is recorded here.
   machinery), and heap entries that are never freed.
 - **The id is the monitor.** The id already routes report sections, sidecar
   directories and stitching, and entries hold everything else by value, so after
-  the add every call names a monitor by its id: `kscm_isMonitorEnabled`,
-  `kscm_getMonitor`, and the test seams that remove or enable one. Only the
+  the add every call names a monitor by its id: `kscm_isMonitorRunning`,
+  `kscm_getMonitor`, and the test seams that remove, install or uninstall one. Only the
   adds take a table, because the table is what gets copied in. A monitor without
   a real id (NULL, empty, or the unset placeholder) cannot be added, and any add
   under an id already registered is refused and asserts in debug, including the
@@ -80,15 +81,15 @@ them. When a decision changes or a new one is made, it is recorded here.
   trips it. Rejected: a lock (the registry sits on the crash path, and nothing
   there may lock), and settling a same-id race after the fact by scanning, waiting
   for entries still being filled in and backing the loser out (backing out
-  disabled the monitor the winner shared, and the wait deadlocked an add made from
-  a disable callback).
-- **A plugin's teardown overlapping a hook in flight, and a queued UI enable
-  landing after a disable, cannot happen in an app.** Both need a monitor
-  enabled or disabled after install, and the monitors are fixed once enabled
-  (see "The monitors are fixed for the run once they are enabled"). A failed
-  install's cleanup is not a way in either: no install step can fail once the
-  monitors are running, and cleanup and enabling run on the installing thread,
-  in order.
+  stopped the monitor the winner shared, and the wait deadlocked an add made
+  from a monitor's stop callback).
+- **A plugin's teardown overlapping a hook in flight, and a queued UI install
+  landing after an uninstall, cannot happen in an app.** Both need a monitor
+  installed or uninstalled after the install, and the monitors are fixed once
+  installed (see "The monitors are fixed for the run once they are installed").
+  A failed install's cleanup is not a way in either: no install step can fail
+  once the monitors are running, and cleanup and installing run on the
+  installing thread, in order.
 - **A failed install is final, and uninstalls what it registered.** What fails
   an install is the configuration or the device (a path too long, a directory
   that cannot be created, a store that will not start, a refused plugin), and
@@ -123,32 +124,33 @@ them. When a decision changes or a new one is made, it is recorded here.
   calls, whose strings the caller would have to own, when the failure already
   lives for the process. Which monitor did not start is not part of this error:
   a monitor that fails to start stays off and the install goes on.
-- **The monitors are fixed for the run once they are enabled**
+- **The monitors are fixed for the run once they are installed**
   ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)). The install adds
-  its monitors and enables them, once. The list carries an `isFixed` flag, set
-  when the enable pass starts, before the first monitor is told, so an add made
-  from a monitor's own enable callback cannot land in an entry the pass has
-  already gone by. From then on an add is refused and a second pass is refused,
-  each logged and asserted in debug, as an overlapping change is. So in an app
-  an entry is written once and never changes. The adds stay in the header,
-  because the install is in another module; that is why the rule is checked at
-  run time and not only by what the header offers.
-- **Removing one monitor, enabling one, and disabling all are test seams.**
-  Nothing in the library does any of them after install. They are
-  `kscm_testcode_removeMonitor`, `kscm_testcode_setMonitorEnabled` and
-  `kscm_testcode_disableAllMonitors`, in no header, with
-  `kscm_testcode_addPluginMonitor` beside them for a suite that adds its monitor
-  to a process another suite installed. Tests reach them through
-  `MonitorTestControl.h` in `KSCrashTestTools` (`monitortest_*`), a test-only
-  target: Swift tests cannot declare a C function themselves, and one wrapper
-  keeps the declarations in one place. An entry a removal frees can be reused
-  while a reader is looking at it, which only a test can cause.
+  its monitors and installs them, once (`kscm_installMonitors`). The list
+  carries an `isFixed` flag, set when that pass starts, before the first
+  monitor is told, so an add made from a monitor's own `onInstall` cannot land
+  in an entry the pass has already gone by. From then on an add is refused and
+  a second pass is refused, each logged and asserted in debug, as an
+  overlapping change is. So in an app an entry is written once and never
+  changes. The adds stay in the header, because the install is in another
+  module; that is why the rule is checked at run time and not only by what the
+  header offers.
+- **Removing one monitor, installing or uninstalling one, and uninstalling all
+  are test seams.** Nothing in the library does any of them after install. They
+  are `kscm_testcode_removeMonitor`, `kscm_testcode_installMonitor`,
+  `kscm_testcode_uninstallMonitor` and `kscm_testcode_uninstallAllMonitors`, in
+  no header, with `kscm_testcode_addPluginMonitor` beside them for a suite that
+  adds its monitor to a process another suite installed. Tests reach them
+  through `MonitorTestControl.h` in `KSCrashTestTools` (`monitortest_*`), a
+  test-only target: Swift tests cannot declare a C function themselves, and one
+  wrapper keeps the declarations in one place. An entry a removal frees can be
+  reused while a reader is looking at it, which only a test can cause.
 - **A failed install takes its monitors back with one call, which is refused
   while any monitor is running.** `kscm_removeAllMonitors` is the only removal
-  the library makes. An install fails before the enable pass (a refused plugin,
-  a path), so nothing is running then. The one failure after it is the pass
-  itself starting no monitor that counts, and that pass stops whatever it did
-  start (the plugins), so it too leaves nothing running. Monitors that are
+  the library makes. An install fails before its monitors are installed (a refused
+  plugin, a path), so nothing is running then. The one failure after it is the pass
+  itself starting no monitor that counts, and that pass uninstalls whatever it
+  did start (the plugins), so it too leaves nothing running. Monitors that are
   running stay for the run, so the call cannot be used to take a working
   install apart. With it the install keeps no list of its own plugins
   (`g_plugins` is gone): the registry holds a copy of each table. Rejected: a
@@ -157,48 +159,105 @@ them. When a decision changes or a new one is made, it is recorded here.
 - **A monitor that fails to start does not fail the install.** It stays off and
   the install goes on, as a debugger-unsafe monitor does under a debugger. Only
   a pass that starts none of the monitors that count fails it.
-- **Two paths still turn monitors off mid-run, both inside a handler.** A fatal
+- **Two paths still stop monitors mid-run, both inside a handler.** A fatal
   event, and the bail-out when more threads crash at once than there are
-  handler slots, each disable the async-safe built-ins (Signal, MachException)
-  through `kscmr_disableAsyncSafeMonitors`, so the original handlers are back
-  in place. After the bail-out the process may keep running without them.
+  handler slots, each uninstall the async-safe built-ins (Signal,
+  MachException) through `kscmr_uninstallAsyncSafeMonitors`, so that a handler
+  of ours that is still in place passes the crash on and does not report it a
+  second time. After the bail-out the process may keep running without them.
+  That call tells each of them whatever state it is in, running or not: a
+  crash on another thread can land while one is part way through its
+  `onInstall`, with its handler already in place and the system not yet
+  counting it. So an async-safe monitor's `onUninstall` has to be safe to call
+  at any moment, which is what the flag promises.
 - **A monitor's table is not a way to control it.** A plugin's table is public
-  (`MonitorPlugin.api`), so code can call its `setEnabled` slot directly. That
-  stops the monitor's work while the system still counts it enabled. The fixed
+  (`MonitorPlugin.api`), so code can call its `onUninstall` slot directly. That
+  stops the monitor's work while the system still counts it running. The fixed
   set does not cover it and does not try to.
-- **The system owns a plugin's enabled state.** The system decides whether a
-  monitor runs, so it holds that state: the enable pass and
-  `kscm_setMonitorEnabled` set it, and a plugin's `setEnabled` is only a
-  notification, sent when the state actually changes.
-- **A running monitor is an enabled monitor.** A monitor starts its work when
-  told it is enabled and stops it when told it is disabled, so it never asks.
-  `MonitorHost` has no `isEnabled`: anything a monitor can read, it can read from
-  inside its own enable callback, and the order below needs that read to be
-  impossible. A monitor whose events come from outside its control (an API the
-  app calls) keeps its own flag if it needs one; that is the cost, against an API
-  inviting every monitor to depend on the state at the wrong moment.
-- **A plugin counts as enabled only once its enable callback returns, and stops
-  counting before its disable callback runs.** The crash path runs a plugin's
-  event hook only while it counts as enabled, so the hook never runs against a
-  half-started or half-stopped plugin. This holds for every enable, whenever it
-  happens, without a second flag per entry or a global "startup is done" flag.
-  Rejected: a hook flag separate from the enabled state (needed only while the
-  state is readable during the callback), and a global flag opened after the
-  enable pass (covers only enables at install, and leans on #1042 holding).
-  The check and the change are two steps, so two enables racing could both
-  notify; enabling happens once, from one thread ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)),
-  so that race is not guarded against.
-- **Events from a disabled monitor are not gated.** A monitor raises events only
-  from work it started when enabled, so neither `MonitorHost.handle` nor `notify`
-  checks the state. A disabled monitor raising an event is a monitor that did not
-  stop its own work.
-- **Built-ins keep their own `isEnabled` for now.** Signal, MachException,
-  CPPException and NSException report enabled only when their handler actually
-  installed, so for them enabled is not just what the system asked for. Moving
-  them over needs `setEnabled` to return whether it worked, which belongs to the
-  monitor-base refactor.
+- **The system holds whether a monitor is running, for every monitor.** The
+  system decides whether a monitor runs, so it holds that: one flag in the
+  monitor's registry entry, the same for a built-in and a plugin, set by the
+  install pass and by nothing a monitor does. No monitor is asked, so the table
+  has no slot for the question. Rejected: holding the four-value handler state
+  (never set, set, restored, failed) in the registry, as the first design for
+  this had it, since nothing in the system reads the difference between a
+  monitor that never started, one that failed and one that was stopped.
+- **A monitor has no enabled state.** "Enabled" was a switch, and since the
+  monitors are fixed at install nothing flips one. The system installs a
+  monitor and later uninstalls it, and in between the monitor is running: it
+  starts its work in `onInstall` and stops it in `onUninstall`, so it never
+  needs to ask, and nothing lets it. `MonitorHost` has no way to read the
+  state: anything a monitor can read, it can read from inside its own
+  `onInstall`, and the order below needs that read to be impossible. The word
+  is gone from the monitor API: the table's hooks are `onInstall` and
+  `onUninstall`, the calls are `kscm_installMonitors` and
+  `kscm_isMonitorRunning`, the notifications are `notifyAllMonitorsInstalled`
+  and `notifyRunContextReady`, and a Swift monitor implements `install()`,
+  `uninstall()`, `allMonitorsDidInstall()` and `runContextDidBecomeReady()`.
+  Rejected: keeping the word because it was used everywhere, which is what
+  this change exists to undo. Four monitors had needed a second variable beside
+  it to say what was true (`isEnabled && installedState == KSCM_Installed`).
+- **"Installed" on a bridge would have meant two things, so the bridge says
+  "registered".** `Monitor.isRegistered` and `MonitorHost.EventError
+  .notRegistered` say the bridge has been added to the pipeline, which is true
+  before its monitor's `install()` runs and after one that returned false.
+  `kscrash_isInstalled` and `KSCrash.installedPlugin(_:)` are about KSCrash's
+  own install and keep the word.
+- **A monitor counts as running only once its `onInstall` has returned true,
+  and stops counting before its `onUninstall` runs.** The crash path runs a
+  monitor's event hook, and the notifications reach it, only while it counts as
+  running, so neither ever runs against a half-started or half-stopped monitor,
+  or against one that could not start. This holds for every install, whenever
+  it happens, without a second flag per entry or a global "startup is done"
+  flag. Rejected: a hook flag separate from the running state, and a global
+  flag opened after the install pass (covers only that pass, and leans on #1042
+  holding). The check and the change are two steps, so two installs racing
+  could both call `onInstall`; installing happens once, from one thread
+  ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)), so that race is
+  not guarded against. For a built-in this moved the moment its event hook
+  starts running to the end of its `onInstall`, where its own flag used to open
+  at the start: a crash on another thread while Lifecycle is part way through
+  starting gets its report without Lifecycle's part.
+- **`onInstall` says whether the monitor started, and a monitor that did not
+  start is not running.** It returns true when the monitor is running. False
+  means it could not start and has left itself stopped, and no `onUninstall`
+  follows. Without that the system would count it running, run its hook in a
+  crash handler with nothing set up, and write reports that read as if it had
+  been watching. A missing `onInstall` means there is nothing to start, and the
+  monitor counts as running. `onUninstall` returns nothing: a monitor is
+  stopped once told, whatever its teardown did. The Swift `install()` returns
+  the same result and defaults to true. Rejected, after being designed once:
+  one `setEnabled(bool)` returning a result, whose result means nothing for a
+  stop and whose two halves already had different contracts (only the stop is
+  what `KSCrashMonitorFlagAsyncSafe` promises is safe in a handler).
+- **Events from a monitor that is not running are not gated.** A monitor raises
+  events only from work it started in `onInstall`, so neither
+  `MonitorHost.handle` nor `notify` checks the state. A monitor that is not
+  running and raises an event is a monitor that did not stop its own work.
+- **Six monitors keep a variable of their own, because their own code reads
+  it.** A monitor does not read the system's state (see "A monitor has no
+  enabled state"), so one whose work can be reached from outside the two hooks
+  holds its own gate, set in `onInstall` and cleared in `onUninstall`: Signal,
+  MachException, CPPException and NSException, whose handler stays in place
+  after an uninstall and has to pass on what reaches it; User, whose report
+  functions the app calls whenever it likes; and Lifecycle, whose heartbeat
+  timer can fire once more after it is cancelled. The Watchdog keeps its own
+  logic for finishing a hang (see the watchdog decisions). The rest hold
+  nothing: their hooks are the only code that touched the old flag.
+- **A crash monitor's handler is never taken out to stop the monitor**
+  ([#698](https://github.com/kstenerud/KSCrash/pull/698): "Disabling a monitor
+  NEVER uninstalls it. The handler remains, and no-ops when disabled."). Taking
+  it out restores whatever handler was there before, which cuts off any other
+  crash reporter chained after this one. So for Signal, MachException,
+  CPPException and NSException, `onUninstall` leaves the OS handler in place
+  and closes the monitor's own gate, and the handler passes on what reaches it.
+  Signal and MachException do remove their own handler, themselves, from inside
+  it, once they have dealt with an event: that is what hands the crash to the
+  next handler in the chain. That OS-level state is `handlerState`
+  (`KSCM_HandlerState`), named for the handler so that "install" means one
+  thing in those files.
 - **"Plugins do not count toward a working install" stays on the flag.** The
-  enable pass still leaves out monitors declaring `KSCrashMonitorFlagPlugin`,
+  install pass still leaves out monitors declaring `KSCrashMonitorFlagPlugin`,
   read from the stored flags, so that behaviour did not change with the kind.
 
 ## Decided for later
@@ -208,7 +267,7 @@ them. When a decision changes or a new one is made, it is recorded here.
   DiskMonitor's free-storage refresh at event time stays its own C function
   (`kscm_system_refreshFreeStorageAtEvent`), handed over as
   `unsafeCallbacks.willHandleEvent`. BootMonitor records the boot time in
-  `monitorsDidEnable`.
+  `allMonitorsDidInstall`.
 - **Writing a report is its own capability of KSCrash, separate from
   monitors.** A monitor is a detector: chosen at install, fixed for the run,
   hooked into the process. Writing a report needs no monitor and no
@@ -349,16 +408,6 @@ them. When a decision changes or a new one is made, it is recorded here.
 - **Recording an install failure on the run summary is on hold.** The failure
   reaches the app through the error the install throws (see "The install's
   error carries what the failing step knew").
-- **Enabling reports whether the monitor started, for plugins and built-ins
-  alike, with the monitor-base refactor,** since the table's `setEnabled` is
-  implemented by every monitor. A monitor that failed
-  to start stays disabled, so "running means enabled" holds when a start fails
-  too: otherwise the crash path would run its hook with nothing set up, and its
-  reports would read as if it had been watching. The system then counts a
-  plugin enabled once its enable callback returns success, the Swift
-  `enabledDidChange` returns that result, built-ins move to system-owned enabled
-  state, and `isEnabled` leaves the table. Only enabling returns a value: a
-  monitor is off once disabled, whatever its teardown did.
 - **The default table goes, with the monitor-base refactor.** `kscma_initAPI`
   fills every slot a monitor left NULL with a no-op, and its id callback answers
   the "unset" placeholder. Without it, every monitor fills in its own table, so a

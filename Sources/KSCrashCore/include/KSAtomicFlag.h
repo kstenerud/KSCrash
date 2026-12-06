@@ -46,7 +46,7 @@ extern "C" {
  * would have while being well defined and clean under TSan.
  *
  * Relaxed ordering is deliberate: the flag guards nothing else, and a momentarily stale value
- * only includes or skips one monitor, which enable/disable already races benignly.
+ * only includes or skips one monitor, which install/uninstall already races benignly.
  */
 typedef struct {
     _Atomic(uint32_t) value;

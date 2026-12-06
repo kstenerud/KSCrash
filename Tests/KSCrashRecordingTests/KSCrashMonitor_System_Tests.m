@@ -90,7 +90,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 - (void)tearDown
 {
     KSCrashMonitorAPI *api = kscm_system_getAPI();
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 
     [[NSFileManager defaultManager] removeItemAtPath:self.tempDir error:nil];
     g_sidecarPath[0] = '\0';
@@ -104,10 +104,8 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
+    api->onUninstall(NULL);
 }
 
 - (void)testMmapStructPopulatedAtInit
@@ -115,7 +113,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     // Read the sidecar file back
     NSString *sidecarFile = [self.tempDir stringByAppendingPathComponent:@"System.ksscr"];
@@ -134,7 +132,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertTrue(sc.cpuArchitecture[0] != '\0', @"cpuArchitecture should be populated");
     XCTAssertGreaterThan(sc.processID, 0, @"processID should be non-zero");
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testSidecarCarriesThePublishedDeviceID
@@ -145,7 +143,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     NSString *sidecarFile = [self.tempDir stringByAppendingPathComponent:@"System.ksscr"];
     KSCrash_SystemData sc = {};
@@ -158,7 +156,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertEqualObjects(@(sc.deviceAppHash), @(deviceID));
     XCTAssertEqual(kscrash_getDeviceID(), deviceID);
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
     kscrash_testcode_exchangeDeviceID(previous);
 }
 
@@ -174,7 +172,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     // The boot monitor plugin feeds this before RunContext reads the struct;
     // reboot classification compares it across runs.
@@ -188,7 +186,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     close(fd);
     XCTAssertEqual(sc.bootTimestamp, 1234567);
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testSetDiscSpaceWritesSidecar
@@ -196,7 +194,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     // The disk monitor plugin feeds this at enable and on each poll.
     kscm_system_setDiscSpace(1000, 400);
@@ -210,7 +208,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertEqual(sc.storageSize, 1000);
     XCTAssertEqual(sc.freeStorageSize, 400);
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testRefreshFreeStorageAtEventOverwritesTheLastPoll
@@ -218,7 +216,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     kscm_system_setDiscSpace(1000, 1);
     kscm_system_refreshFreeStorageAtEvent(NULL, NULL);
@@ -232,7 +230,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertEqual(sc.storageSize, 1000, @"total is the poller's value");
     XCTAssertGreaterThan(sc.freeStorageSize, 1ULL, @"the event refresh re-samples free storage");
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testBinaryCPUMetadataUsesBinaryImageCacheHeader
@@ -243,7 +241,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     NSString *sidecarFile = [self.tempDir stringByAppendingPathComponent:@"System.ksscr"];
     KSCrash_SystemData sc = {};
@@ -256,7 +254,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertEqual(sc.binaryCPUSubType, header->cpusubtype);
     XCTAssertTrue(sc.binaryArchitecture[0] != '\0', @"binaryArchitecture should be populated");
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testBinaryCPUMetadataMissingWhenBinaryImageCacheUnavailable
@@ -268,7 +266,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     NSString *sidecarFile = [self.tempDir stringByAppendingPathComponent:@"System.ksscr"];
     KSCrash_SystemData sc = {};
@@ -281,7 +279,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertEqual(sc.binaryCPUSubType, 0);
     XCTAssertEqual(sc.binaryArchitecture[0], '\0');
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testOSVersionMatchesPlatform
@@ -289,7 +287,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     // Read the sidecar
     NSString *sidecarFile = [self.tempDir stringByAppendingPathComponent:@"System.ksscr"];
@@ -321,7 +319,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertEqualObjects(@(sc.osVersion), @(kernBuild), @"osVersion should match kern.osversion on non-simulator");
 #endif
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testSystemNameMatchesUIKit
@@ -329,7 +327,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     NSString *sidecarFile = [self.tempDir stringByAppendingPathComponent:@"System.ksscr"];
     KSCrash_SystemData sc = {};
@@ -344,7 +342,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertEqualObjects(@(sc.systemName), @"macOS");
 #endif
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 #if KSCRASH_TEST_HAS_UIDEVICE
@@ -355,7 +353,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     NSString *sidecarFile = [self.tempDir stringByAppendingPathComponent:@"System.ksscr"];
     KSCrash_SystemData sc = {};
@@ -366,7 +364,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 
     XCTAssertEqualObjects(@(sc.systemVersion), UIDevice.currentDevice.systemVersion);
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 #endif
 
@@ -444,7 +442,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     // Call addContextualInfoToEvent to trigger dynamic field update
     KSCrash_MonitorContext context = { 0 };
@@ -462,7 +460,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     XCTAssertGreaterThan(sc.freeMemory, 0ULL, @"freeMemory should be populated after addContextualInfoToEvent");
     XCTAssertGreaterThan(sc.usableMemory, 0ULL, @"usableMemory should be populated after addContextualInfoToEvent");
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testStitchProducesValidJSON
@@ -470,13 +468,13 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorAPI *api = kscm_system_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     // Update dynamic fields
     KSCrash_MonitorContext context = { 0 };
     api->addContextualInfoToEvent(&context, NULL);
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 
     // Build a minimal report dict
     NSDictionary *minimalReport = @{

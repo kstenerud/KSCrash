@@ -182,8 +182,8 @@ extension Store {
             return base
         }
         let path = sidecarDirectory.appendingPathComponent(KSCRS_USERINFO_RUN_SIDECAR_FILENAME).path
-        // The monitor creates the sidecar when it is enabled, so an absent
-        // file just means the run never enabled UserInfo. A corrupt file (a
+        // The monitor creates the sidecar when it is installed, so an absent
+        // file just means the run never installed UserInfo. A corrupt file (a
         // crash mid-creation) holds nothing any later read could recover, so
         // both deliver without metadata, matching the report stitch on the
         // same file. Only a failure that may not recur makes the run wait; a

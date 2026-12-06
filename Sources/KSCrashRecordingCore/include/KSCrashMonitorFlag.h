@@ -39,11 +39,11 @@ typedef CF_OPTIONS(unsigned int, KSCrashMonitorFlag) {
     /** Indicates that no flags are set. */
     KSCrashMonitorFlagNone = 0,
 
-    /** Indicates that the monitor with this flag will not be enabled if a debugger is attached. */
+    /** A monitor with this flag is not installed while a debugger is attached. */
     KSCrashMonitorFlagDebuggerUnsafe = 1 << 0,
 
-    /** Indicates that the monitor is safe to be used in an asynchronous environment.
-     * Monitors without this flag are considered unsafe for asynchronous operations by default. */
+    /** The monitor's onUninstall is async-signal-safe, so the system may call it from inside a
+     * crash handler. A monitor without this flag is never uninstalled there. */
     KSCrashMonitorFlagAsyncSafe = 1 << 1,
 
     /** Plugin monitor — not registered through the type system.

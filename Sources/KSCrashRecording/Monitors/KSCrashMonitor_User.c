@@ -42,7 +42,8 @@
 
 /** Context to fill with crash information. */
 
-static atomic_bool g_isEnabled = false;
+/** The app calls the report functions whenever it likes, so they check this themselves. */
+static atomic_bool g_isRunning = false;
 
 static KSCrash_ExceptionHandlerCallbacks g_callbacks;
 
@@ -50,7 +51,7 @@ void kscm_reportUserException(const char *name, const char *reason, const char *
                               const char *stackTrace, bool logAllThreads,
                               bool terminateProgram) KS_KEEP_FUNCTION_IN_STACKTRACE
 {
-    if (!g_isEnabled) {
+    if (!g_isRunning) {
         KSLOG_WARN("User-reported exception monitor is not installed. Exception has not been recorded.");
         return;
     }
@@ -99,7 +100,7 @@ KSCrashReportOutcome kscm_user_reportSnapshot(const char *writerID, const char *
                                               KSCrashReportOmission omitting, KSCrashReportCompletion complete,
                                               void *context)
 {
-    if (!g_isEnabled) {
+    if (!g_isRunning) {
         return KSCrashReportOutcomeNotInstalled;
     }
 
@@ -133,9 +134,13 @@ KSCrashReportOutcome kscm_user_reportSnapshot(const char *writerID, const char *
 
 static const char *monitorId(__unused void *context) { return "UserReported"; }
 
-static void setEnabled(bool isEnabled, __unused void *context) { g_isEnabled = isEnabled; }
+static bool onInstall(__unused void *context)
+{
+    g_isRunning = true;
+    return true;
+}
 
-static bool isEnabled(__unused void *context) { return g_isEnabled; }
+static void onUninstall(__unused void *context) { g_isRunning = false; }
 
 static void init(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context) { g_callbacks = *callbacks; }
 
@@ -145,8 +150,8 @@ KSCrashMonitorAPI *kscm_user_getAPI(void)
     if (kscma_initAPI(&api)) {
         api.init = init;
         api.monitorId = monitorId;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
     }
     return &api;
 }

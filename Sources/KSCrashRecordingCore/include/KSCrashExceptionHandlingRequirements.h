@@ -151,7 +151,7 @@ typedef struct {
      * process are suspended (`shouldRecordAllThreads` becomes purely a directive to
      * record all of the subject's threads, which are frozen in their own task), `isFatal`
      * describes the event rather than this process (no fatal handler state is latched,
-     * monitors stay enabled, and the current run is not marked as crashed).
+     * monitors stay installed, and the current run is not marked as crashed).
      *
      * Note: Do not test this value directly! Use `kscexc_isRemoteSubject`.
      *

@@ -145,10 +145,9 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
 
 - (void)tearDown
 {
+    // Harmless when the test never installed it: it releases what is there, and nothing is.
     KSCrashMonitorAPI *api = kscm_lifecycle_getAPI();
-    if (api->isEnabled(api->context)) {
-        api->setEnabled(false, api->context);
-    }
+    api->onUninstall(api->context);
     kscrash_testcode_setLastRunID(NULL);
     kscm_testcode_restoreState(g_savedMonitorState);
     [[NSFileManager defaultManager] removeItemAtPath:self.tempPath error:nil];
@@ -164,16 +163,16 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     callbacks.getRunSidecarPathForRunID = testGetRunSidecarPathForRunID;
     callbacks.getSummarySidecarPath = testGetSummarySidecarPath;
     api->init(&callbacks, api->context);
-    api->setEnabled(true, api->context);
-    // Counter carry-forward is deferred to notifyPostSystemEnable (runs after
+    api->onInstall(api->context);
+    // Counter carry-forward is deferred to notifyRunContextReady (runs after
     // all monitors are enabled). In tests we call it explicitly.
-    api->notifyPostSystemEnable(api->context);
+    api->notifyRunContextReady(api->context);
 }
 
 - (void)disableMonitor
 {
     KSCrashMonitorAPI *api = kscm_lifecycle_getAPI();
-    api->setEnabled(false, api->context);
+    api->onUninstall(api->context);
 }
 
 /** Write a previous sidecar with the given settings, set last run ID, then re-enable. */
@@ -235,7 +234,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
     XCTAssertTrue(state.activeDurationSinceLaunch >= 0.0);
 }
 
-- (void)testCurrentStateBeforeEnable
+- (void)testCurrentStateBeforeInstall
 {
     KSCrash_AppState state = kscrashstate_lifecycleAppState();
     XCTAssertFalse(state.applicationIsActive);
@@ -761,7 +760,7 @@ static bool readCurrentSidecar(KSCrash_LifecycleData *outData)
 
 #pragma mark - Task Role Tests -
 
-- (void)testTaskRoleSetOnEnable
+- (void)testTaskRoleSetOnInstall
 {
     [self enableMonitor];
     KSCrash_LifecycleData data = { 0 };

@@ -50,7 +50,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 
 - (void)tearDown
 {
-    monitortest_disableAll();
+    monitortest_uninstallAll();
     kscm_testcode_restoreState(g_savedMonitorState);
     [super tearDown];
 }
@@ -58,25 +58,19 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 - (void)testInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_cppexception_getAPI();
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
+    api->onUninstall(NULL);
 }
 
 - (void)testDoubleInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_cppexception_getAPI();
 
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
 
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    api->onUninstall(NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testMonitorId
@@ -89,7 +83,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 - (void)testEnableSwapCxaThrow
 {
     KSCrashMonitorAPI *api = kscm_cppexception_getAPI();
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     // Should not crash when called
     kscm_enableSwapCxaThrow();
@@ -97,7 +91,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     // Calling again should be idempotent
     kscm_enableSwapCxaThrow();
 
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
 }
 
 - (void)testMonitorFlags
@@ -106,18 +100,6 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
     KSCrashMonitorFlag flags = api->monitorFlags(NULL);
     // CPPException is NOT async-safe (uses ObjC runtime internals)
     XCTAssertEqual(flags & KSCrashMonitorFlagAsyncSafe, 0);
-}
-
-- (void)testAddContextualInfoToEvent
-{
-    KSCrashMonitorAPI *api = kscm_cppexception_getAPI();
-    api->setEnabled(true, NULL);
-
-    // Should not crash when called with a zeroed context
-    KSCrash_MonitorContext context = { 0 };
-    api->addContextualInfoToEvent(&context, NULL);
-
-    api->setEnabled(false, NULL);
 }
 
 @end

@@ -46,13 +46,13 @@ final class UIMonitorTests: XCTestCase {
         sidecarPath = (NSTemporaryDirectory() as NSString).appendingPathComponent(UUID().uuidString)
         resourcetest_arm(sidecarPath)
         plugin = UIMonitor.plugin()
-        // The system holds a plugin's enabled state, so the monitor is driven the way install
-        // drives it: registered, and enabled through the registry.
+        // The system holds whether a monitor is running, so the monitor is driven the way
+        // install drives it: registered, and installed through the registry.
         XCTAssertTrue(monitortest_addPlugin(plugin.api))
     }
 
     override func tearDown() {
-        setEnabled(false)
+        setRunning(false)
         monitortest_remove(UIMonitor.id)
         plugin = nil
         resourcetest_disarm()
@@ -60,11 +60,15 @@ final class UIMonitorTests: XCTestCase {
         super.tearDown()
     }
 
-    private func setEnabled(_ isEnabled: Bool) {
-        monitortest_setEnabled(UIMonitor.id, isEnabled)
+    private func setRunning(_ shouldRun: Bool) {
+        if shouldRun {
+            monitortest_install(UIMonitor.id)
+        } else {
+            monitortest_uninstall(UIMonitor.id)
+        }
     }
 
-    private var isEnabled: Bool { plugin.api.pointee.isEnabled(plugin.api.pointee.context) }
+    private var isRunning: Bool { kscm_isMonitorRunning(UIMonitor.id) }
 
     private func readSidecar() throws -> ResourceTestSnapshot {
         var snapshot = ResourceTestSnapshot()
@@ -80,11 +84,11 @@ final class UIMonitorTests: XCTestCase {
     }
 
     func testEnableAndDisable() {
-        XCTAssertFalse(isEnabled)
-        setEnabled(true)
-        XCTAssertTrue(isEnabled)
-        setEnabled(false)
-        XCTAssertFalse(isEnabled)
+        XCTAssertFalse(isRunning)
+        setRunning(true)
+        XCTAssertTrue(isRunning)
+        setRunning(false)
+        XCTAssertFalse(isRunning)
     }
 
     /// Linking the module is what starts the tracker, so the loader's +load has to be in the binary.
@@ -106,7 +110,7 @@ final class UIMonitorTests: XCTestCase {
             guard unsafeBitCast(UIApplication.shared, to: UIApplication?.self) == nil else {
                 throw XCTSkip("This runner has an application object")
             }
-            setEnabled(true)
+            setRunning(true)
             XCTAssertEqual(try readSidecar().dataProtectionUpdatedAtNs, 0)
             NotificationCenter.default.post(name: UIApplication.didFinishLaunchingNotification, object: nil)
             XCTAssertEqual(try readSidecar().dataProtectionUpdatedAtNs, 0)
@@ -138,7 +142,7 @@ final class UIMonitorTests: XCTestCase {
             var done = false
             let api = plugin.api
             let thread = Thread {
-                monitortest_setEnabled(UIMonitor.id, true)
+                monitortest_install(UIMonitor.id)
                 condition.lock()
                 done = true
                 condition.signal()
@@ -157,14 +161,14 @@ final class UIMonitorTests: XCTestCase {
         }
 
         func testEnablingOnTheMainThreadRecordsTheBatteryBeforeReturning() throws {
-            setEnabled(true)
+            setRunning(true)
             try assertBatteryMatchesTheDevice()
             XCTAssertTrue(try batteryNotificationIsRecorded())
         }
 
         func testDisablingStopsFollowingTheBattery() throws {
-            setEnabled(true)
-            setEnabled(false)
+            setRunning(true)
+            setRunning(false)
             XCTAssertFalse(try batteryNotificationIsRecorded())
         }
 

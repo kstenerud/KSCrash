@@ -50,16 +50,14 @@ typedef struct {
 // g_zombieCacheBuffer is the owned allocation; it is allocated once and never freed.
 // g_zombieCache is the "active" pointer that handleDealloc reads — NULL when disabled.
 // Atomic with acquire/release: handleDealloc may run from a signal handler and on
-// arbitrary threads, while install/disable publish the pointer from the monitor's
-// enable thread. Plain `volatile` was insufficient — it gave no happens-before for
+// arbitrary threads, while install/uninstall publish the pointer from the
+// installing thread. Plain `volatile` was insufficient — it gave no happens-before for
 // the buffer's calloc initialization vs. the publish, and no guarantee that the
-// disable's NULL store would be observed promptly. The buffer itself is never
+// uninstall's NULL store would be observed promptly. The buffer itself is never
 // freed, so a stale non-NULL load is harmless even under contention.
 static Zombie *g_zombieCacheBuffer;
 static _Atomic(Zombie *) g_zombieCache;
 static unsigned g_zombieHashMask;
-
-static atomic_bool g_isEnabled = false;
 
 static struct {
     Class class;
@@ -144,7 +142,7 @@ static inline void handleDealloc(const void *self)
     {                                                                                                \
         Method method = class_getInstanceMethod(objc_getClass(#CLASS), sel_registerName("dealloc")); \
         IMP currentIMP = method_getImplementation(method);                                           \
-        /* Only save + swizzle on first install. On re-enable the swizzle is already in place        \
+        /* Only save + swizzle on first install. On a reinstall the swizzle is already in place      \
          * and currentIMP == handleDealloc_##CLASS; overwriting g_originalDealloc would cause        \
          * infinite recursion. */                                                                    \
         if (currentIMP != (IMP)handleDealloc_##CLASS) {                                              \
@@ -156,7 +154,7 @@ static inline void handleDealloc(const void *self)
 CREATE_ZOMBIE_HANDLER_INSTALLER(NSObject)
 CREATE_ZOMBIE_HANDLER_INSTALLER(NSProxy)
 
-static void install(void)
+static bool startRecording(void)
 {
     unsigned cacheSize = CACHE_SIZE;
     g_zombieHashMask = cacheSize - 1;
@@ -164,9 +162,9 @@ static void install(void)
     if (g_zombieCacheBuffer == NULL) {
         g_zombieCacheBuffer = calloc(cacheSize, sizeof(*g_zombieCacheBuffer));
         if (g_zombieCacheBuffer == NULL) {
-            KSLOG_ERROR("Error: Could not allocate %u bytes of memory. KSZombie NOT installed!",
+            KSLOG_ERROR("Error: Could not allocate %u bytes of memory. KSZombie is not recording!",
                         cacheSize * sizeof(*g_zombieCacheBuffer));
-            return;
+            return false;
         }
     }
     atomic_store_explicit(&g_zombieCache, g_zombieCacheBuffer, memory_order_release);
@@ -178,6 +176,7 @@ static void install(void)
 
     installDealloc_NSObject();
     installDealloc_NSProxy();
+    return true;
 }
 
 const char *kszombie_className(const void *object)
@@ -196,35 +195,24 @@ const char *kszombie_className(const void *object)
 
 static const char *monitorId(__unused void *context) { return "Zombie"; }
 
-static void setEnabled(bool isEnabled, __unused void *context)
+static bool onInstall(__unused void *context) { return startRecording(); }
+
+static void onUninstall(__unused void *context)
 {
-    bool expectEnabled = !isEnabled;
-    if (!atomic_compare_exchange_strong(&g_isEnabled, &expectEnabled, isEnabled)) {
-        // We were already in the expected state
-        return;
-    }
-
-    if (isEnabled) {
-        install();
-    } else {
-        // NULL out the cache pointer — handleDealloc checks this and becomes a no-op.
-        // The swizzle stays in place but is harmless: it just chains to original dealloc.
-        // We intentionally do NOT free the buffer here: a concurrent dealloc on another
-        // thread may have already loaded the old pointer. The buffer is reused on re-enable
-        // (install() checks g_zombieCacheBuffer == NULL before allocating).
-        atomic_store_explicit(&g_zombieCache, NULL, memory_order_release);
-    }
+    // NULL out the cache pointer — handleDealloc checks this and becomes a no-op.
+    // The swizzle stays in place but is harmless: it just chains to original dealloc.
+    // We intentionally do NOT free the buffer here: a concurrent dealloc on another
+    // thread may have already loaded the old pointer. The buffer is reused by a later
+    // install (startRecording() checks g_zombieCacheBuffer == NULL before allocating).
+    atomic_store_explicit(&g_zombieCache, NULL, memory_order_release);
 }
-
-static bool isEnabled(__unused void *context) { return g_isEnabled; }
 
 static void addContextualInfoToEvent(KSCrash_MonitorContext *eventContext, __unused void *context)
 {
-    if (g_isEnabled) {
-        eventContext->ZombieException.address = (uintptr_t)g_lastDeallocedException.address;
-        eventContext->ZombieException.name = g_lastDeallocedException.name;
-        eventContext->ZombieException.reason = g_lastDeallocedException.reason;
-    }
+    // The system calls this only while the monitor is running.
+    eventContext->ZombieException.address = (uintptr_t)g_lastDeallocedException.address;
+    eventContext->ZombieException.name = g_lastDeallocedException.name;
+    eventContext->ZombieException.reason = g_lastDeallocedException.reason;
 }
 
 KSCrashMonitorAPI *kscm_zombie_getAPI(void)
@@ -232,8 +220,8 @@ KSCrashMonitorAPI *kscm_zombie_getAPI(void)
     static KSCrashMonitorAPI api = { 0 };
     if (kscma_initAPI(&api)) {
         api.monitorId = monitorId;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
         api.addContextualInfoToEvent = addContextualInfoToEvent;
     }
     return &api;

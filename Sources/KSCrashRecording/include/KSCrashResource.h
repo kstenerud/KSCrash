@@ -50,7 +50,7 @@ typedef enum {
 } KSCrashBatteryState;
 
 /** Record the battery's level and state for this run.
- *  No effect before install, or while the Resource monitor is disabled.
+ *  No effect before install, or while the Resource monitor is not running.
  *
  *  @param levelPercent The charge, 0 to 100, or 255 when it is not known.
  *  @param state The charging state.
@@ -59,7 +59,7 @@ void kscm_resource_setBattery(uint8_t levelPercent, KSCrashBatteryState state);
 
 /** Record whether protected data is available (the device is unlocked) for this run. Only the
  *  starting value is needed: later changes are recorded without another call.
- *  No effect before install, or while the Resource monitor is disabled.
+ *  No effect before install, or while the Resource monitor is not running.
  *
  *  @param isAvailable Whether protected data is available.
  */

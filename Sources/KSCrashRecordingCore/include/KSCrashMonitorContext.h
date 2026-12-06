@@ -216,7 +216,7 @@ typedef struct KSCrash_MonitorContext {
      * All system fields (device, OS, bundle, CPU, memory, storage, boot time, etc.)
      * are now in the system monitor's mmap'd run sidecar and stitched at delivery time.
      * Other monitors (BootTime, DiscSpace) write their data into the sidecar via
-     * notifyPostSystemEnable.
+     * notifyRunContextReady.
      */
 
     struct {

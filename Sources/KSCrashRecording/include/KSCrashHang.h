@@ -72,8 +72,8 @@ extern "C" {
 
 #include "KSCrashNamespace.h"
 
-/** Whether the hang monitor is currently enabled. */
-bool kshang_isEnabled(void);
+/** Whether the hang monitor is currently running. */
+bool kshang_isRunning(void);
 
 #ifdef __cplusplus
 }
