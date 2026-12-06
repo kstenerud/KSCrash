@@ -16,7 +16,7 @@ Built-in monitors are selected with the Swift `Monitors` option set on `InstallC
 on) and registered via `KSCrashMonitorType` flags in `KSCrashC.c`. Everything else is a plugin,
 registered by instance in `InstallConfiguration.plugins`: a `MonitorPlugin` (module
 `KSCrashMonitorPlugins`) wraps a `KSCrashMonitorAPI` table, `CMonitorPlugin(api:)` wraps a C
-monitor, and `SidecarMetadataMonitorPlugin` is the base for pure-Swift sidecar recorders. Ready-made
+monitor, and a Swift monitor is a `CrashMonitor` conformance. Ready-made
 plugins: `UIMonitor.plugin()`, `DiskMonitor.plugin()`, `BootMonitor.plugin()`,
 `MetricKitMonitor.plugin(.init())`. Nothing self-registers at link time, with one exception: the UI
 module's `+load` starts the shared app-state tracker, so linking the module is what gives the
