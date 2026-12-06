@@ -308,9 +308,22 @@ them. When a decision changes or a new one is made, it is recorded here.
   `unsafeCallbacks.willHandleEvent`. BootMonitor records the boot time in
   `allMonitorsDidInstall`. No shipped monitor writes its own C table from
   Swift any more.
+- **`SidecarMetadataMonitorPlugin` is gone.** It was the base DiskMonitor and
+  BootMonitor were first built on (a key-value sidecar of their own, recorded
+  on a timer and stitched into the report's `system` section), and both left
+  it within days for the System sidecar. Nothing used it after that. It was a
+  second way to write a Swift monitor, outside the monitor layer, and it could
+  only write into `system`, which is KSCrash's own section. With it gone, the
+  only Swift code that fills in a C monitor table is the layer's bridge.
 
 ## Decided for later
 
+- **Whether a plugin gets a metadata store of its own is an open discussion**
+  ([#1076](https://github.com/kstenerud/KSCrash/issues/1076)): the plugin
+  would only write keys and values, and KSCrash would stitch them into reports
+  at delivery, scoped to the run or to a report. Today a plugin outside
+  KSCrash cannot open a `SidecarMetadata` store (`creating(at:)` is `package`,
+  `reading(at:)` internal), so it writes its own file and its own stitch.
 - **Writing a report is its own capability of KSCrash, separate from
   monitors.** A monitor is a detector: chosen at install, fixed for the run,
   hooked into the process. Writing a report needs no monitor and no
