@@ -417,7 +417,7 @@ static void handleException(ExceptionContext *exceptionCtx)
     }
 
     KSLOG_DEBUG("Thread %s: Filling out context.", exceptionCtx->threadName);
-    kscm_fillMonitorContext(monitorCtx, kscm_machexception_getAPI());
+    kscm_fillMonitorContext(monitorCtx, KSCrashMonitorID_MachException);
     monitorCtx->registersAreValid = true;
     monitorCtx->mach.type = exceptionCtx->request->exception;
     monitorCtx->mach.code = machCodeFromRequest(exceptionCtx->request);

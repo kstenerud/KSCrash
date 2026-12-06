@@ -129,6 +129,7 @@
 #define kscm_copyStitchableMonitors KSCRASH_NS(kscm_copyStitchableMonitors)
 #define kscm_cppexception_getAPI KSCRASH_NS(kscm_cppexception_getAPI)
 #define kscm_enableSwapCxaThrow KSCRASH_NS(kscm_enableSwapCxaThrow)
+#define kscm_fillMonitorContext KSCRASH_NS(kscm_fillMonitorContext)
 #define kscm_getMonitor KSCRASH_NS(kscm_getMonitor)
 #define kscm_installMonitors KSCRASH_NS(kscm_installMonitors)
 #define kscm_isMonitorRunning KSCRASH_NS(kscm_isMonitorRunning)

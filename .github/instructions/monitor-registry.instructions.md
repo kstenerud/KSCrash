@@ -74,9 +74,17 @@ them. When a decision changes or a new one is made, it is recorded here.
   (`KSCrashMonitorID_*`, declared in the monitor's header, outside any platform
   condition), and reaches for no monitor's table: a report can come from a
   monitor this platform or this install does not have. The install's
-  reserved-id check reads the `monitorId` field of the built-in tables. A
-  monitor stamps its own event from its own table
-  (`kscm_fillMonitorContext`).
+  reserved-id check reads the `monitorId` field of the built-in tables.
+- **An event is stamped from the system's copy of its monitor.** A monitor
+  raising an event names itself by id (`kscm_fillMonitorContext(ctx, id)`),
+  and the id and flags written to the event are the ones the registry holds
+  for that id, so a table changed after the add cannot change what its events
+  say. The lookup takes no lock and runs no monitor code, so it is safe in a
+  crash handler. An id the registry does not hold is written as given, with no
+  flags; with the pipeline's real callbacks that cannot happen, since a monitor
+  only gets them by being added. Rejected: reading the monitor's own table, as
+  before, which was the last place the system took a monitor's word about
+  itself after the add.
 - **Entries live by value in static memory, with no lock and no heap.** An entry
   is claimed with a CAS on its `state`, filled in, and only then marked live; a
   reader trusts only a live entry. Nothing in an entry points into the monitor's

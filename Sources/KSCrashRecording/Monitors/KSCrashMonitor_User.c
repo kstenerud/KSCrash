@@ -73,7 +73,7 @@ void kscm_reportUserException(const char *name, const char *reason, const char *
     kssc_initSelfThread(&stackCursor, 3);
 
     KSLOG_DEBUG("Filling out context.");
-    kscm_fillMonitorContext(ctx, kscm_user_getAPI());
+    kscm_fillMonitorContext(ctx, KSCrashMonitorID_User);
     ctx->offendingMachineContext = &machineContext;
     ctx->registersAreValid = false;
     ctx->crashReason = reason;
@@ -115,7 +115,7 @@ KSCrashReportOutcome kscm_user_reportSnapshot(const char *writerID, const char *
         return KSCrashReportOutcomeRefused;
     }
 
-    kscm_fillMonitorContext(ctx, kscm_user_getAPI());
+    kscm_fillMonitorContext(ctx, KSCrashMonitorID_User);
     // The report is the caller's, so it carries the caller's id and type. The event stays this
     // monitor's: the caller's id names who wrote the report and decides nothing else, so no
     // monitor that shares it is asked for a section.

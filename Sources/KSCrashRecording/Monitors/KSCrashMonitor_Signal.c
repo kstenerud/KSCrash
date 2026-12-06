@@ -116,7 +116,7 @@ static void handleSignal(int sigNum, siginfo_t *signalInfo, void *userContext)
         ksmc_getContextForSignal(userContext, &machineContext);
         kssc_initWithUnwind(&stackCursor, KSSC_MAX_STACK_DEPTH, &machineContext);
 
-        kscm_fillMonitorContext(crashContext, kscm_signal_getAPI());
+        kscm_fillMonitorContext(crashContext, KSCrashMonitorID_Signal);
         crashContext->offendingMachineContext = &machineContext;
         crashContext->registersAreValid = true;
         crashContext->faultAddress = (uintptr_t)signalInfo->si_addr;

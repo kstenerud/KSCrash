@@ -295,7 +295,7 @@ static void CPPExceptionTerminate(void)
         ksmc_getContextForThread(thisThread, &machineContext, true);
 
         KSLOG_DEBUG("Filling out context.");
-        kscm_fillMonitorContext(crashContext, kscm_cppexception_getAPI());
+        kscm_fillMonitorContext(crashContext, KSCrashMonitorID_CPPException);
         crashContext->registersAreValid = false;
         crashContext->stackCursor = &g_handlerStackCursor;
         crashContext->exceptionStackCursor = &g_exceptionStackCursor;

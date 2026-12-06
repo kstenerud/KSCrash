@@ -341,6 +341,36 @@ static bool neverStarts(__unused void *context) { return false; }
     XCTAssertEqual(kscm_getMonitor("Dummy Monitor"), NULL);
 }
 
+- (void)testAnEventIsStampedFromTheSystemsCopyOfItsMonitor
+{
+    // The monitor names itself by id, and what lands on the event is what the system holds for
+    // that id: its own copy of the id, and the flags the monitor had when it was added.
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
+    g_dummyMonitor.flags = KSCrashMonitorFlagNone;
+
+    char idTheMonitorPasses[] = "Dummy Monitor";
+    KSCrash_MonitorContext context = { 0 };
+    kscm_fillMonitorContext(&context, idTheMonitorPasses);
+
+    XCTAssertEqual(strcmp(context.monitorId, "Dummy Monitor"), 0);
+    XCTAssertTrue(context.monitorId != idTheMonitorPasses, @"The id on the event is the system's copy.");
+    XCTAssertTrue(context.monitorId == kscm_getMonitor("Dummy Monitor")->monitorId);
+    XCTAssertEqual(context.monitorFlags, KSCrashMonitorFlagAsyncSafe);
+}
+
+- (void)testAnEventFromAnIdTheSystemDoesNotHoldCarriesThatIdAndNoFlags
+{
+    static const char *const unregistered = "Not Registered";
+    KSCrash_MonitorContext context = { 0 };
+    context.monitorFlags = KSCrashMonitorFlagAsyncSafe;
+    kscm_fillMonitorContext(&context, unregistered);
+
+    XCTAssertTrue(context.monitorId == unregistered);
+    XCTAssertEqual(context.monitorFlags, KSCrashMonitorFlagNone);
+
+    kscm_fillMonitorContext(NULL, unregistered);  // Nothing to stamp, and no crash.
+}
+
 - (void)testInstallingOneMonitorAppliesTheDebuggerMask
 {
     // Stated against ksdebug_isBeingTraced() so the test holds with or without a debugger attached.
