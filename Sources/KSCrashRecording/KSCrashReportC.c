@@ -415,8 +415,8 @@ static void addTextLinesFromFile(const KSCrashReportWriter *const writer, const 
 
 static int addJSONData(const char *__restrict const data, const int length, void *__restrict userData)
 {
-    KSBufferedWriter *writer = (KSBufferedWriter *)userData;
-    const bool success = ksfu_writeBufferedWriter(writer, data, length);
+    const KSCrashReportDestination *destination = (const KSCrashReportDestination *)userData;
+    const bool success = destination->write(data, length, destination->context);
     return success ? KSJSON_OK : KSJSON_ERROR_CANNOT_ADD_DATA;
 }
 
@@ -1450,6 +1450,18 @@ static void writeBinaryImages(const KSCrashReportWriter *const writer, const cha
     writer->endContainer(writer);
 }
 
+/** The id a report carries as its monitor id: its writer's, for a report written through the
+ * report call, otherwise the id of the monitor that raised the event.
+ *
+ * @param crash The event.
+ *
+ * @return The id.
+ */
+static inline const char *reportMonitorId(const KSCrash_MonitorContext *const crash)
+{
+    return crash->reportWriterId != NULL ? crash->reportWriterId : crash->monitorId;
+}
+
 static inline bool isCrashOfMonitorType(const KSCrash_MonitorContext *const crash, const KSCrashMonitorAPI *monitorAPI)
 {
     return ksstring_safeStrcmp(crash->monitorId, monitorAPI->monitorId(monitorAPI->context)) == 0;
@@ -1520,7 +1532,13 @@ static void writeError(const KSCrashReportWriter *const writer, const char *cons
             writer->endContainer(writer);
         }
 
-        if (isCrashOfMonitorType(crash, kscm_watchdog_getAPI())) {
+        if (crash->reportWriterId != NULL) {
+            // Written through the report call: its writer completes the report and no monitor
+            // raised it, so it gets its type and no monitor's section.
+            writer->addStringElement(
+                writer, KSCrashField_Type,
+                crash->errorTypeOverride != NULL ? crash->errorTypeOverride : crash->reportWriterId);
+        } else if (isCrashOfMonitorType(crash, kscm_watchdog_getAPI())) {
             // Hang details (timestamps, roles, transition states) come from
             // the run sidecar stitch. The type may be changed to "hang" by
             // the stitch if the hang recovers.
@@ -1577,17 +1595,7 @@ static void writeError(const KSCrashReportWriter *const writer, const char *cons
                                      crash->errorTypeOverride != NULL ? crash->errorTypeOverride : crash->monitorId);
             const KSCrashMonitorAPI *api = kscm_getMonitor(crash->monitorId);
             if (api && api->writeInReportSection) {
-                if (strncmp(crash->monitorId, KSCrashExcType_Profile, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
-                    // Profile is a built-in typed section (`crash.error.profile`
-                    // in the report model) that arrives through the monitor
-                    // mechanism; it lives at its schema key, not in the
-                    // custom-monitor namespace.
-                    writer->beginObject(writer, KSCrashExcType_Profile);
-                    {
-                        api->writeInReportSection(crash, writer, api->context);
-                    }
-                    writer->endContainer(writer);
-                } else if (strncmp(crash->monitorId, KSCrashField_Corpse, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
+                if (strncmp(crash->monitorId, KSCrashField_Corpse, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
                     // The corpse monitor's section is a private scratch dump: the final-pass
                     // stitch consumes it into the report root and deletes it, so it lives at
                     // its own key rather than in the public custom-monitor namespace.
@@ -1722,8 +1730,8 @@ static void prepareReportWriter(KSCrashReportWriter *const writer, KSJSONEncodeC
 void kscrashreport_writeRecrashReport(const KSCrash_MonitorContext *const monitorContext, const char *const path,
                                       const char *const reportID)
 {
-    char writeBuffer[1024];
-    KSBufferedWriter bufferedWriter;
+    KSCrashReportFile file = { .path = path };
+    KSCrashReportDestination destination = kscrd_fileDestination(&file);
     static char tempPath[KSFU_MAX_PATH_LENGTH];
     strlcpy(tempPath, path, sizeof(tempPath) - 10);
     strlcpy(tempPath + strlen(tempPath) - 5, ".old", 5);
@@ -1732,47 +1740,47 @@ void kscrashreport_writeRecrashReport(const KSCrash_MonitorContext *const monito
     if (rename(path, tempPath) < 0) {
         KSLOG_ERROR("Could not rename %s to %s: %s", path, tempPath, strerror(errno));
     }
-    if (!ksfu_openBufferedWriter(&bufferedWriter, path, writeBuffer, sizeof(writeBuffer))) {
+    if (!destination.open(destination.context)) {
         return;
     }
 
     kstc_freeze();
 
     KSJSONEncodeContext jsonContext;
-    jsonContext.userData = &bufferedWriter;
+    jsonContext.userData = &destination;
     KSCrashReportWriter concreteWriter;
     KSCrashReportWriter *writer = &concreteWriter;
     prepareReportWriter(writer, &jsonContext);
 
-    ksjson_beginEncode(getJsonContext(writer), true, addJSONData, &bufferedWriter);
+    ksjson_beginEncode(getJsonContext(writer), true, addJSONData, &destination);
 
     writer->beginObject(writer, KSCrashField_Report);
     {
         writeRecrash(writer, KSCrashField_RecrashReport, tempPath);
-        ksfu_flushBufferedWriter(&bufferedWriter);
+        destination.flush(destination.context);
         if (remove(tempPath) < 0) {
             KSLOG_ERROR("Could not remove %s: %s", tempPath, strerror(errno));
         }
         writeReportInfo(writer, KSCrashField_Report, KSCrashReportType_Minimal, reportID, monitorContext->processName,
-                        monitorContext->monitorId);
-        ksfu_flushBufferedWriter(&bufferedWriter);
+                        reportMonitorId(monitorContext));
+        destination.flush(destination.context);
 
         writer->beginObject(writer, KSCrashField_Crash);
         {
             writeError(writer, KSCrashField_Error, monitorContext);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination.flush(destination.context);
             KSThread thread = ksmc_getThreadFromContext(monitorContext->offendingMachineContext);
             int threadIndex = ksmc_indexOfThread(monitorContext->offendingMachineContext, thread);
             int threadRunState = ksthread_getThreadState(thread);
             writeThread(writer, KSCrashField_CrashedThread, monitorContext, monitorContext->offendingMachineContext,
                         threadIndex, false, threadRunState, NULL);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination.flush(destination.context);
         }
         writer->endContainer(writer);
 
         if (g_userSectionWriteCallback != NULL) {
             writer->beginObject(writer, KSCrashField_User);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination.flush(destination.context);
             KSCrash_ExceptionHandlingPlan plan = ksexc_monitorContextToPlan(monitorContext);
             g_userSectionWriteCallback(&plan, writer);
             writer->endContainer(writer);
@@ -1781,7 +1789,7 @@ void kscrashreport_writeRecrashReport(const KSCrash_MonitorContext *const monito
     writer->endContainer(writer);
 
     ksjson_endEncode(getJsonContext(writer));
-    ksfu_closeBufferedWriter(&bufferedWriter);
+    destination.close(destination.context);
     kstc_unfreeze();
 }
 
@@ -1825,32 +1833,85 @@ static void writeDebugInfo(const KSCrashReportWriter *const writer, const char *
     writer->endContainer(writer);
 }
 
+static void writeStandardReport(KSCrash_MonitorContext *const monitorContext,
+                                const KSCrashReportDestination *const destination);
+
 KSCrashReportWriteStatus kscrashreport_writeStandardReport(KSCrash_MonitorContext *const monitorContext,
                                                            const char *const path)
 {
     KSLOG_INFO("Writing crash report to %s", path);
-    char writeBuffer[1024];
-    KSBufferedWriter bufferedWriter;
+    KSCrashReportFile file = { .path = path };
+    KSCrashReportDestination destination = kscrd_fileDestination(&file);
+    return kscrashreport_writeStandardReportTo(monitorContext, &destination);
+}
 
-    if (!ksfu_openBufferedWriter(&bufferedWriter, path, writeBuffer, sizeof(writeBuffer))) {
+KSCrashReportWriteStatus kscrashreport_writeStandardReportTo(KSCrash_MonitorContext *const monitorContext,
+                                                             const KSCrashReportDestination *const destination)
+{
+    if (!destination->open(destination->context)) {
+        return KSCrashReportWriteStatusNotCreated;
+    }
+    writeStandardReport(monitorContext, destination);
+    return KSCrashReportWriteStatusOK;
+}
+
+KSCrashReportWriteStatus kscrashreport_writeIdentityReportTo(const char *const reportID, const char *const monitorID,
+                                                             const char *const errorType,
+                                                             const KSCrashReportDestination *const destination)
+{
+    if (!destination->open(destination->context)) {
         return KSCrashReportWriteStatusNotCreated;
     }
 
-    kstc_freeze();
-
     KSJSONEncodeContext jsonContext;
-    jsonContext.userData = &bufferedWriter;
+    jsonContext.userData = (void *)destination;
     KSCrashReportWriter concreteWriter;
     KSCrashReportWriter *writer = &concreteWriter;
     prepareReportWriter(writer, &jsonContext);
 
-    ksjson_beginEncode(getJsonContext(writer), true, addJSONData, &bufferedWriter);
+    ksjson_beginEncode(getJsonContext(writer), true, addJSONData, (void *)destination);
+
+    writer->beginObject(writer, KSCrashField_Report);
+    {
+        // No process name: nothing here says the report is about this process, and a report
+        // that is gets its name from the System stitch.
+        writeReportInfo(writer, KSCrashField_Report, KSCrashReportType_Standard, reportID, NULL, monitorID);
+        writer->beginObject(writer, KSCrashField_Crash);
+        {
+            writer->beginObject(writer, KSCrashField_Error);
+            {
+                writer->addStringElement(writer, KSCrashField_Type, errorType);
+            }
+            writer->endContainer(writer);
+        }
+        writer->endContainer(writer);
+    }
+    writer->endContainer(writer);
+
+    ksjson_endEncode(getJsonContext(writer));
+    destination->close(destination->context);
+    return KSCrashReportWriteStatusOK;
+}
+
+/** Writes a standard report to an open destination, and closes it. */
+static void writeStandardReport(KSCrash_MonitorContext *const monitorContext,
+                                const KSCrashReportDestination *const destination)
+{
+    kstc_freeze();
+
+    KSJSONEncodeContext jsonContext;
+    jsonContext.userData = (void *)destination;
+    KSCrashReportWriter concreteWriter;
+    KSCrashReportWriter *writer = &concreteWriter;
+    prepareReportWriter(writer, &jsonContext);
+
+    ksjson_beginEncode(getJsonContext(writer), true, addJSONData, (void *)destination);
 
     writer->beginObject(writer, KSCrashField_Report);
     {
         writeReportInfo(writer, KSCrashField_Report, KSCrashReportType_Standard, monitorContext->eventID,
-                        monitorContext->processName, monitorContext->monitorId);
-        ksfu_flushBufferedWriter(&bufferedWriter);
+                        monitorContext->processName, reportMonitorId(monitorContext));
+        destination->flush(destination->context);
 
         // Only collect referenced image addresses when compact mode needs them.
         // The set is stack-allocated and the per-frame dedup scan is skipped entirely
@@ -1860,23 +1921,23 @@ KSCrashReportWriteStatus kscrashreport_writeStandardReport(KSCrash_MonitorContex
 
         if (!monitorContext->omitBinaryImages && !g_compactBinaryImages) {
             writeBinaryImages(writer, KSCrashField_BinaryImages, monitorContext, NULL);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination->flush(destination->context);
         }
 
         writeProcessState(writer, KSCrashField_ProcessState, monitorContext);
-        ksfu_flushBufferedWriter(&bufferedWriter);
+        destination->flush(destination->context);
 
         writeSystemInfo(writer, KSCrashField_System, monitorContext);
-        ksfu_flushBufferedWriter(&bufferedWriter);
+        destination->flush(destination->context);
 
         writer->beginObject(writer, KSCrashField_Crash);
         {
             writeError(writer, KSCrashField_Error, monitorContext);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination->flush(destination->context);
             writeThreads(writer, KSCrashField_Threads, monitorContext, g_introspectionRules.enabled, referencedImages);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination->flush(destination->context);
             writeLastExceptionBacktrace(writer, KSCrashField_LastExceptionBacktrace, monitorContext, referencedImages);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination->flush(destination->context);
             if (monitorContext->suspendedThreadsCount > 0) {
                 // Special case: If we only needed to suspend the environment to record the threads, then we can
                 // safely resume now. This gives any remaining callbacks more freedom.
@@ -1890,28 +1951,27 @@ KSCrashReportWriteStatus kscrashreport_writeStandardReport(KSCrash_MonitorContex
 
         if (!monitorContext->omitBinaryImages && g_compactBinaryImages) {
             writeBinaryImages(writer, KSCrashField_BinaryImages, monitorContext, referencedImages);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination->flush(destination->context);
         }
 
         // The user section is the crash-time callback's to fill; the per-key
         // user info is stitched in at delivery.
         writer->beginObject(writer, KSCrashField_User);
         if (g_userSectionWriteCallback != NULL) {
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            destination->flush(destination->context);
             KSCrash_ExceptionHandlingPlan plan = ksexc_monitorContextToPlan(monitorContext);
             g_userSectionWriteCallback(&plan, writer);
         }
         writer->endContainer(writer);
-        ksfu_flushBufferedWriter(&bufferedWriter);
+        destination->flush(destination->context);
 
         writeDebugInfo(writer, KSCrashField_Debug, monitorContext);
     }
     writer->endContainer(writer);
 
     ksjson_endEncode(getJsonContext(writer));
-    ksfu_closeBufferedWriter(&bufferedWriter);
+    destination->close(destination->context);
     kstc_unfreeze();
-    return KSCrashReportWriteStatusOK;
 }
 
 void kscrashreport_setIntrospectMemory(bool shouldIntrospectMemory)

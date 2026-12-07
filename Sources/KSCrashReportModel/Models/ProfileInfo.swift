@@ -72,6 +72,10 @@ public struct ProfileInfo: Codable, Sendable, Equatable {
     /// per-sample ``ProfileSample/count`` values are unitless.
     public var timeUnits: String
 
+    /// How many samples were left out because their stack was deeper than the profiler
+    /// records. Nil when the source does not count them.
+    public var truncatedCount: Int?
+
     /// Array of unique symbolicated frames referenced by samples.
     public var frames: [StackFrame]
 
@@ -88,6 +92,7 @@ public struct ProfileInfo: Codable, Sendable, Equatable {
         expectedSampleInterval: UInt64? = nil,
         duration: UInt64?,
         timeUnits: String = "nanoseconds",
+        truncatedCount: Int? = nil,
         frames: [StackFrame],
         threads: [ProfileThread]
     ) {
@@ -99,6 +104,7 @@ public struct ProfileInfo: Codable, Sendable, Equatable {
         self.expectedSampleInterval = expectedSampleInterval
         self.duration = duration
         self.timeUnits = timeUnits
+        self.truncatedCount = truncatedCount
         self.frames = frames
         self.threads = threads
     }
@@ -112,6 +118,7 @@ public struct ProfileInfo: Codable, Sendable, Equatable {
         case expectedSampleInterval = "expected_sample_interval"
         case duration
         case timeUnits = "time_units"
+        case truncatedCount = "truncated_count"
         case frames
         case threads
     }

@@ -57,7 +57,7 @@ import os.log
         ///   - hangDuration: How long the hang lasted.
         ///   - timestamp: The end of the hang window, as the delivering API reports it.
         ///   - applicationVersion: The hung app's version, for logging.
-        ///   - systemInfo: Builds the report's system info from the skeleton report.
+        ///   - systemInfo: Builds the report's system info; it receives the report being completed.
         /// - Returns: The stored report's id, or nil when it could not be written.
         @discardableResult
         func processHang(
@@ -67,19 +67,6 @@ import os.log
             applicationVersion: String,
             systemInfo: (Report) -> SystemInfo
         ) -> Report.ID? {
-            guard let tempURL = writeSkeletonReport() else { return nil }
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-
-            guard let data = try? Data(contentsOf: tempURL),
-                let skeleton = try? JSONDecoder().decode(Report.self, from: data)
-            else {
-                os_log(
-                    .error, log: metricKitLog, "[MONITORS] Failed to read or decode skeleton report at %{public}@",
-                    tempURL.path
-                )
-                return nil
-            }
-
             // Converted to weighted per-thread samples for the profile body. The main thread is
             // the subject of a Main Runloop Hang.
             let profileData = buildProfileData(
@@ -90,10 +77,7 @@ import os.log
 
             let hangNs = hangDuration.converted(to: .seconds).value * 1_000_000_000
             guard let durationNs = nanosToUInt64(hangNs) else {
-                os_log(
-                    .error, log: metricKitLog, "[MONITORS] Skipping hang report with invalid duration at %{public}@",
-                    tempURL.path
-                )
+                os_log(.error, log: metricKitLog, "[MONITORS] Skipping hang report with invalid duration")
                 return nil
             }
 
@@ -120,33 +104,16 @@ import os.log
             }
 
             // A hang is a moment within a run that kept going, so its last-moment run sidecar
-            // does not align: finalized, so the store leaves it alone (see makeMetricKitReportInfo).
-            let reportInfo = makeMetricKitReportInfo(
-                skeleton: skeleton, timestamp: timestamp, runId: crashedRunId, finalized: true)
-            let newReport = Report(
-                binaryImages: [],
-                crash: newCrash,
-                debug: nil,
-                process: nil,
-                report: reportInfo,
-                system: systemInfo(skeleton)
-            )
-
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            guard let newData = try? encoder.encode(newReport) else {
-                os_log(.error, log: metricKitLog, "[MONITORS] Failed to encode MetricKit hang report")
-                return nil
-            }
-
-            guard let reportID = addMetricKitReport(newData) else {
-                os_log(.error, log: metricKitLog, "[MONITORS] Failed to store MetricKit report")
-                return nil
-            }
+            // does not align: finalized, so the store leaves it alone (see storeMetricKitReport).
+            guard
+                let reportID = storeMetricKitReport(
+                    crash: newCrash, binaryImages: [], timestamp: timestamp, runId: crashedRunId,
+                    finalized: true, systemInfo: systemInfo)
+            else { return nil }
             os_log(
                 .default, log: metricKitLog,
-                "[MONITORS] Added MetricKit hang report (id=%{public}@, %d bytes, %d threads, app %{public}@, runId=%{public}@)",
-                reportID.description, newData.count, profileData.threads.count, applicationVersion,
+                "[MONITORS] Added MetricKit hang report (id=%{public}@, %d threads, app %{public}@, runId=%{public}@)",
+                reportID.description, profileData.threads.count, applicationVersion,
                 crashedRunId ?? "none")
             return reportID
         }

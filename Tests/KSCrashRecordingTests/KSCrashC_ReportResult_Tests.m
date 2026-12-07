@@ -59,7 +59,8 @@ extern void kscrash_testcode_onExceptionEvent(struct KSCrash_MonitorContext *mon
     // The directory does not exist yet, so the report file cannot be created.
     NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
     NSString *reportPath = [directory stringByAppendingPathComponent:@"report.json"];
-    context.reportPath = reportPath.UTF8String;
+    context.reportFile.path = reportPath.UTF8String;
+    context.reportDestination = kscrd_fileDestination(&context.reportFile);
 
     KSCrash_ReportResult result = { 0 };
     kscrash_testcode_onExceptionEvent(&context, &result);

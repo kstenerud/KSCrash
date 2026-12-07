@@ -55,25 +55,13 @@ import os.log
         /// - Parameters:
         ///   - diagnostic: The delivered memory exception.
         ///   - timestamp: When the process was killed.
-        ///   - systemInfo: Builds the report's system info from the skeleton report.
+        ///   - systemInfo: Builds the report's system info; it receives the report being completed.
         /// - Returns: The stored report's id, or nil when it could not be written.
         func processMemoryException(
             _ diagnostic: MemoryExceptionDiagnostic,
             timestamp: Date,
             systemInfo: (Report) -> SystemInfo
         ) -> Report.ID? {
-            guard let tempURL = writeSkeletonReport() else { return nil }
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-
-            guard let data = try? Data(contentsOf: tempURL),
-                let skeleton = try? JSONDecoder().decode(Report.self, from: data)
-            else {
-                os_log(
-                    .error, log: metricKitLog,
-                    "[MONITORS] Failed to read or decode skeleton report at %{public}@", tempURL.path)
-                return nil
-            }
-
             let callStackData = buildCallStackData(from: diagnostic.callStackTree.callStackRepresentation)
 
             // `.memoryLimit` is what marks this as an OOM in the delivered report's
@@ -100,35 +88,23 @@ import os.log
 
             // A memory exception is the dead run's last moment, so its run sidecars (memory
             // state, breadcrumbs, lifecycle) are aligned data: not finalized, so the store
-            // stitches them in on read (see makeMetricKitReportInfo).
-            let reportInfo = makeMetricKitReportInfo(
-                skeleton: skeleton, timestamp: timestamp, runId: crashedRunId, finalized: false)
-            let system = systemInfo(skeleton)
-            let newReport = Report(
-                binaryImages: callStackData.binaryImages,
-                crash: newCrash,
-                debug: nil,
-                process: nil,
-                report: reportInfo,
-                system: system
-            )
-
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            guard let newData = try? encoder.encode(newReport) else {
-                os_log(.error, log: metricKitLog, "[MONITORS] Failed to encode MetricKit memory report")
-                return nil
-            }
-
-            guard let reportID = addMetricKitReport(newData) else {
-                os_log(.error, log: metricKitLog, "[MONITORS] Failed to store MetricKit report")
-                return nil
-            }
+            // stitches them in on read (see storeMetricKitReport).
+            var system: SystemInfo?
+            guard
+                let reportID = storeMetricKitReport(
+                    crash: newCrash, binaryImages: callStackData.binaryImages, timestamp: timestamp,
+                    runId: crashedRunId, finalized: false,
+                    systemInfo: { report in
+                        let built = systemInfo(report)
+                        system = built
+                        return built
+                    })
+            else { return nil }
             os_log(
                 .default, log: metricKitLog,
-                "[MONITORS] Added MetricKit memory report (id=%{public}@, %d bytes, %d threads, app %{public}@, runId=%{public}@)",
-                reportID.description, newData.count, callStackData.threads.count,
-                system.cfBundleShortVersionString ?? "unknown", crashedRunId ?? "none")
+                "[MONITORS] Added MetricKit memory report (id=%{public}@, %d threads, app %{public}@, runId=%{public}@)",
+                reportID.description, callStackData.threads.count,
+                system?.cfBundleShortVersionString ?? "unknown", crashedRunId ?? "none")
             return reportID
         }
     }

@@ -25,36 +25,58 @@
 //
 
 import Foundation
+import KSCrash
 import KSCrashRecording
 import KSCrashReportModel
 import os.log
 
 let metricKitLog = OSLog(subsystem: "com.kscrash", category: "MetricKit")
 
-// MARK: - Report Info
+// MARK: - Storing a Report
 
-/// Builds the `ReportInfo` for a MetricKit-sourced report from the skeleton report's metadata,
-/// shared by the crash, hang, and memory paths.
+extension ReportWriterID {
+    /// The id MetricKit's reports carry.
+    @available(tvOS, unavailable)
+    @available(watchOS, unavailable)
+    static let metricKit = ReportWriterID(MetricKitMonitor.id)
+}
+
+/// Stores one MetricKit report, shared by the crash, hang, memory and runless paths. KSCrash
+/// gives the report its identity; everything else comes from the diagnostic, which describes
+/// another process or an earlier stretch of this one, never this process now.
 ///
 /// `finalized` controls whether the store stitches the report's run sidecars on read. Crash and
 /// memory exceptions are the dead run's last moment, so its sidecars (memory state, breadcrumbs,
-/// lifecycle) are aligned data — pass `false` to let them stitch in, keyed by `runId`. A hang is
-/// a moment within a run that kept going, so its last-moment sidecar does not align — pass `true`.
-func makeMetricKitReportInfo(
-    skeleton: Report, timestamp: Date, runId: String?, finalized: Bool
-) -> ReportInfo {
-    ReportInfo(
-        id: skeleton.report.id,
-        processName: skeleton.report.processName,
-        timestamp: timestamp,
-        type: skeleton.report.type,
-        version: skeleton.report.version,
-        // A crumb that does not decode to a UUID names no run: the report
-        // still delivers, without the run stitch.
-        runId: runId.flatMap(RunSummary.ID.init),
-        monitorId: skeleton.report.monitorId,
-        finalized: finalized
-    )
+/// lifecycle) are aligned data: pass `false` to let them stitch in, keyed by `runId`. A hang is
+/// a moment within a run that kept going, so its last-moment sidecar does not align: pass `true`.
+///
+/// - Returns: The stored report's id, or nil when it could not be written.
+@available(tvOS, unavailable)
+@available(watchOS, unavailable)
+func storeMetricKitReport(
+    crash: Report.Crash,
+    binaryImages: [BinaryImage],
+    timestamp: Date,
+    runId: String?,
+    finalized: Bool,
+    systemInfo: (Report) -> SystemInfo
+) -> Report.ID? {
+    do {
+        return try KSCrash.shared.report(crash.error.type, id: .metricKit, capturing: .identity) { report in
+            report.report.timestamp = timestamp
+            // The report arrives carrying this run's id, and the diagnostic is not about this
+            // run. A crumb that does not decode to a UUID names no run: the report still
+            // delivers, without the run stitch.
+            report.report.runId = runId.flatMap(RunSummary.ID.init)
+            report.report.finalized = finalized
+            report.crash = crash
+            report.binaryImages = binaryImages
+            report.system = systemInfo(report)
+        }
+    } catch {
+        os_log(.error, log: metricKitLog, "[MONITORS] Failed to store MetricKit report: %{public}@", "\(error)")
+        return nil
+    }
 }
 
 // MARK: - OS Version Parsing
