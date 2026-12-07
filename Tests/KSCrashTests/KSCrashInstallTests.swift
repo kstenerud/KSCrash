@@ -88,8 +88,80 @@ final class KSCrashInstallTests: XCTestCase {
         }
     }
 
+    // MARK: - The error carries what the install knew
+
     func test_aRefusedPlugin_isNamedInTheSwiftError() {
-        XCTAssertEqual(InstallError(code: .couldNotRegisterPlugin), .couldNotRegisterPlugin)
+        "TestPlugin".withCString { id in
+            let failure = KSCrashInstallFailure(
+                code: .couldNotRegisterPlugin, path: nil, systemError: 0, monitorID: id, callCount: 1)
+            let error = InstallError(code: .couldNotRegisterPlugin, failure: failure)
+            XCTAssertEqual(error, .couldNotRegisterPlugin(id: "TestPlugin"))
+            XCTAssertTrue("\(error)".contains("\"TestPlugin\""), "\(error)")
+        }
+        XCTAssertEqual(InstallError(code: .couldNotRegisterPlugin), .couldNotRegisterPlugin(id: nil))
+    }
+
+    func test_aFolderThatCouldNotBeCreated_carriesItsPathAndTheSystemsReason() {
+        "/var/nowhere/KSCrash/Data".withCString { path in
+            let failure = KSCrashInstallFailure(
+                code: .couldNotCreatePath, path: path, systemError: EACCES, monitorID: nil, callCount: 1)
+            let error = InstallError(code: .couldNotCreatePath, failure: failure)
+            XCTAssertEqual(error, .couldNotCreatePath("/var/nowhere/KSCrash/Data", errno: EACCES))
+            XCTAssertTrue("\(error)".contains("/var/nowhere/KSCrash/Data"), "\(error)")
+            XCTAssertTrue("\(error)".contains(String(cString: strerror(EACCES))), "\(error)")
+        }
+    }
+
+    func test_aPathThatIsTooLong_carriesThePath() {
+        "/a/very/long/path".withCString { path in
+            let failure = KSCrashInstallFailure(
+                code: .pathTooLong, path: path, systemError: 0, monitorID: nil, callCount: 1)
+            let error = InstallError(code: .pathTooLong, failure: failure)
+            XCTAssertEqual(error, .pathTooLong("/a/very/long/path"))
+            XCTAssertTrue("\(error)".contains("/a/very/long/path"), "\(error)")
+        }
+    }
+
+    func test_aStoreThatCouldNotBeSetUp_carriesTheSystemsReason() {
+        let failure = KSCrashInstallFailure(
+            code: .couldNotInitializeStore, path: nil, systemError: ENOMEM, monitorID: nil, callCount: 1)
+        let error = InstallError(code: .couldNotInitializeStore, failure: failure)
+        XCTAssertEqual(error, .couldNotInitializeStore(errno: ENOMEM))
+        XCTAssertTrue("\(error)".contains(String(cString: strerror(ENOMEM))), "\(error)")
+    }
+
+    func test_aFailureAboutAnotherCode_saysNothingAboutThisOne() {
+        "/some/path".withCString { path in
+            let stale = KSCrashInstallFailure(
+                code: .couldNotCreatePath, path: path, systemError: EACCES, monitorID: nil, callCount: 1)
+            XCTAssertEqual(InstallError(code: .alreadyInstalled, failure: stale), .alreadyInstalled)
+            XCTAssertEqual(
+                InstallError(code: .couldNotRegisterPlugin, failure: stale), .couldNotRegisterPlugin(id: nil))
+        }
+    }
+
+    func test_aCallAfterTheInstallFailed_saysItDidNotTryAgain() {
+        "/var/nowhere/KSCrash/Data".withCString { path in
+            let failure = KSCrashInstallFailure(
+                code: .couldNotCreatePath, path: path, systemError: EACCES, monitorID: nil, callCount: 3)
+            let error = InstallError(code: .couldNotCreatePath, failure: failure)
+            XCTAssertEqual(
+                error, .failedEarlier(.couldNotCreatePath("/var/nowhere/KSCrash/Data", errno: EACCES), call: 3))
+            XCTAssertTrue("\(error)".contains("not tried again"), "\(error)")
+            XCTAssertTrue("\(error)".contains("install call 3"), "\(error)")
+            XCTAssertTrue("\(error)".contains("/var/nowhere/KSCrash/Data"), "the first failure is still told: \(error)")
+        }
+    }
+
+    func test_aPathFailureThatCameWithoutItsPath_keepsTheRawCode() {
+        let code = KSCrashInstallError.Code.couldNotCreatePath
+        XCTAssertEqual(InstallError(code: code), .unknown(code.rawValue))
+    }
+
+    func test_theErrorDescribesItselfTheSameWayEverywhere() {
+        let error: any Error = InstallError.couldNotCreatePath("/p", errno: ENOENT)
+        XCTAssertEqual(error.localizedDescription, "\(error)")
+        XCTAssertEqual(String(describing: error), "\(error)")
     }
 
     func test_secondInstall_throwsAlreadyInstalled() {

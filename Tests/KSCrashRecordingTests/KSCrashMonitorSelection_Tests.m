@@ -105,14 +105,27 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     KSCrashCConfiguration config = KSCrashCConfiguration_Default();
 
+    KSCrashInstallFailure failure = { 0 };
+    XCTAssertTrue(kscrash_getInstallFailure(&failure));
+    XCTAssertEqual(failure.callCount, 1, @"only the call that failed has got the failure");
+
     XCTAssertEqual(kscrash_install(root.fileSystemRepresentation, &config), KSCrashInstallErrorCouldNotCreatePath);
+    XCTAssertTrue(kscrash_getInstallFailure(&failure));
+    XCTAssertEqual(failure.code, KSCrashInstallErrorCouldNotCreatePath);
+    XCTAssertEqual(failure.callCount, 2, @"the count says this call did not try");
+
     XCTAssertEqual(kscrash_installForCorpseReporting(root.fileSystemRepresentation, NULL, 0),
                    KSCrashInstallErrorCouldNotCreatePath);
+    XCTAssertTrue(kscrash_getInstallFailure(&failure));
+    XCTAssertEqual(failure.callCount, 3);
     XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:root]);
     XCTAssertFalse(kscrash_isInstalled());
 
     bool ignored = false;
     kscrash_testcode_exchangeInstallState(wasInstalled, previousFailure, &ignored);
+    if (previousFailure == KSCrashInstallErrorNone) {
+        XCTAssertFalse(kscrash_getInstallFailure(&failure), @"no install has failed, so there is no failure to read");
+    }
 }
 
 - (void)testDefaultSetIsEveryDetectorButZombie
@@ -158,8 +171,75 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     XCTAssertFalse(kscrash_isInstalled());
     XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
     [NSFileManager.defaultManager removeItemAtPath:root error:nil];
+    KSCrashInstallFailure failure = { 0 };
+    XCTAssertTrue(kscrash_getInstallFailure(&failure));
+    XCTAssertEqual(failure.code, KSCrashInstallErrorCouldNotRegisterPlugin);
+    XCTAssertEqual(failure.monitorID, NULL, @"too many plugins is about no one plugin");
+    XCTAssertEqual(failure.callCount, 1);
 
     // A failed install is final, so without this every later install in the process would fail.
+    bool ignored = false;
+    kscrash_testcode_exchangeInstallState(false, KSCrashInstallErrorNone, &ignored);
+}
+
+- (void)testTheInstallFailureNamesThePluginTheRegistryRefused
+{
+    if (kscrash_isInstalled()) {
+        XCTSkip(@"Another suite installed this process first, so a corpse install is refused as "
+                @"already installed before it reaches its plugins.");
+    }
+    // Two plugins under one id: the registry takes the first and refuses the second.
+    KSCrashMonitorAPI apis[2];
+    for (size_t i = 0; i < sizeof(apis) / sizeof(apis[0]); i++) {
+        memset(&apis[i], 0, sizeof(apis[i]));
+        kscma_initAPI(&apis[i]);
+        apis[i].monitorId = pluginMonitorId;
+    }
+    NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+
+    // A duplicate id asserts in a debug build; this test is about what the install says of it.
+    kscmr_testcode_setMisuseAsserts(false);
+    KSCrashInstallErrorCode result = kscrash_installForCorpseReporting(root.fileSystemRepresentation, apis, 2);
+    kscmr_testcode_setMisuseAsserts(true);
+    XCTAssertEqual(result, KSCrashInstallErrorCouldNotRegisterPlugin);
+    [NSFileManager.defaultManager removeItemAtPath:root error:nil];
+    KSCrashInstallFailure failure = { 0 };
+    XCTAssertTrue(kscrash_getInstallFailure(&failure));
+    if (failure.monitorID != NULL) {
+        XCTAssertEqualObjects(@(failure.monitorID), @"TestPlugin");
+    } else {
+        XCTFail(@"the failure names no plugin");
+    }
+    XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
+
+    bool ignored = false;
+    kscrash_testcode_exchangeInstallState(false, KSCrashInstallErrorNone, &ignored);
+}
+
+- (void)testTheInstallFailureSaysWhichFolderCouldNotBeCreatedAndWhy
+{
+    if (kscrash_isInstalled()) {
+        XCTSkip(@"Another suite installed this process first, so a corpse install is refused as "
+                @"already installed before it creates anything.");
+    }
+    // A file where the install's folder would go, so nothing can be created below it.
+    NSString *file = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    XCTAssertTrue([NSData.data writeToFile:file atomically:YES]);
+    NSString *root = [file stringByAppendingPathComponent:@"KSCrash"];
+
+    XCTAssertEqual(kscrash_installForCorpseReporting(root.fileSystemRepresentation, NULL, 0),
+                   KSCrashInstallErrorCouldNotCreatePath);
+    KSCrashInstallFailure failure = { 0 };
+    XCTAssertTrue(kscrash_getInstallFailure(&failure));
+    if (failure.path != NULL) {
+        XCTAssertEqual(failure.code, KSCrashInstallErrorCouldNotCreatePath);
+        XCTAssertTrue([@(failure.path) hasPrefix:root], @"%s", failure.path);
+        XCTAssertEqual(failure.systemError, ENOTDIR);
+    } else {
+        XCTFail(@"the failure names no path");
+    }
+    [NSFileManager.defaultManager removeItemAtPath:file error:nil];
+
     bool ignored = false;
     kscrash_testcode_exchangeInstallState(false, KSCrashInstallErrorNone, &ignored);
 }

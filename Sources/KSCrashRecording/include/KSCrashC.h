@@ -74,7 +74,8 @@ extern "C" {
  * @return KSCrashInstallErrorCode indicating the result of the installation.
  *         0 if installation was successful, other values indicate specific errors.
  *         A failed install is final: it leaves no monitor installed, and every later
- *         install call returns the same error.
+ *         install call returns the same error without trying again.
+ *         kscrash_getInstallFailure says more about it.
  *
  * Example usage:
  * ```
@@ -93,6 +94,38 @@ extern "C" {
  * without restarting the application.
  */
 KSCrashInstallErrorCode kscrash_install(const char *const installPath, KSCrashCConfiguration *configuration);
+
+/** Why an install failed: the error, and what is known about it. */
+typedef struct {
+    /** What failed. */
+    KSCrashInstallErrorCode code;
+
+    /** The path the failure is about, or NULL when it is not about one. */
+    const char *path;
+
+    /** The errno of the system call that failed, or 0 when the failure is not a system call's. */
+    int systemError;
+
+    /** The id of the monitor the failure is about, or NULL when it is not about one. */
+    const char *monitorID;
+
+    /** How many install calls have returned this failure. The first is the call that failed.
+     *  Every call after it returned the failure without trying again, so read right after an
+     *  install call, anything above 1 says that call did not run. */
+    int callCount;
+} KSCrashInstallFailure;
+
+/** Why the install failed.
+ *
+ * A failed install is final, so what failed never changes; only the count of calls that got
+ * the failure grows. An install call refused because the process is already installed is not
+ * a failed install.
+ *
+ * @param failure Receives the failure. Its strings stay valid for the process.
+ *
+ * @return false when no install call has failed, and `failure` is left as it was.
+ */
+bool kscrash_getInstallFailure(KSCrashInstallFailure *failure);
 
 /** Report a custom, user defined exception.
  * This can be useful when dealing with scripting languages.
