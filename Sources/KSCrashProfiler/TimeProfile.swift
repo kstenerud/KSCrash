@@ -25,6 +25,7 @@
 //
 
 import Foundation
+import KSCrashReportModel
 
 /// A completed time-sampled profile containing timing information and captured backtraces.
 ///
@@ -46,8 +47,8 @@ import Foundation
 ///
 /// DispatchQueue.global().async {
 ///     do {
-///         let url = try profile.writeReport()
-///         print("Report written to: \(url.path)")
+///         let reportID = try profile.writeReport()
+///         print("Report written: \(reportID)")
 ///     } catch {
 ///         print("No report written: \(error)")
 ///     }
@@ -96,18 +97,17 @@ public struct TimeProfile: Profile, Sendable {
     /// ratio is high.
     public let truncatedSampleCount: Int
 
-    /// Writes this profile to a crash report file.
+    /// Writes this profile as a report in the KSCrash store.
     ///
-    /// This method triggers the KSCrash report writing machinery to generate a JSON report
-    /// containing the profile data. The report is written synchronously to the KSCrash
-    /// reports directory.
+    /// The report is written synchronously.
     ///
-    /// - Returns: The URL of the written report file.
+    /// - Returns: The stored report's id.
     /// - Throws: ``ProfileReportError`` when no report was written.
     ///
     /// - Note: This method performs synchronous disk I/O and should be called from a background
     ///   queue or task to avoid blocking the main thread.
-    public func writeReport() throws -> URL {
+    @discardableResult
+    public func writeReport() throws -> Report.ID {
         try _writeReport()
     }
 

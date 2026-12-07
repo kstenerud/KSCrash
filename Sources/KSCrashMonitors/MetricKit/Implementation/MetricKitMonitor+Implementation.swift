@@ -124,15 +124,3 @@ extension MetricKitMonitor {
         }
     }
 }
-
-/// Stores a report payload through the C store. nil when it could not be
-/// written; the id the store keyed it by otherwise.
-func addMetricKitReport(_ data: Data) -> Report.ID? {
-    var idBuffer = [CChar](repeating: 0, count: Int(KSID_LENGTH) + 1)
-    let stored = data.withUnsafeBytes { buffer -> Bool in
-        guard let ptr = buffer.baseAddress?.assumingMemoryBound(to: CChar.self) else { return false }
-        return kscrash_addUserReport(ptr, Int32(buffer.count), &idBuffer)
-    }
-    guard stored else { return nil }
-    return Report.ID(String(nulTerminated: idBuffer))
-}

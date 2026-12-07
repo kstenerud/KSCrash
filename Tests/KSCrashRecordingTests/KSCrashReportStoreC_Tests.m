@@ -26,6 +26,7 @@
 
 #import "FileBasedTestCase.h"
 
+#import "KSCrashC.h"
 #import "KSCrashMonitor.h"
 #import "KSCrashReportStoreC+Private.h"
 #import "KSCrashReportStoreC.h"
@@ -53,7 +54,10 @@
 
 - (void)tearDown
 {
-    kscrs_setStitchConfig(NULL);
+    // Put back what the fixture clobbered: a live install keeps its stitch config, a bare
+    // process goes back to none. Clearing it for an install that came before this suite
+    // leaves every report that install writes afterwards unfinalized.
+    kscrs_setStitchConfig(kscrash_isInstalled() ? kscrash_getReportStoreConfiguration() : NULL);
     [super tearDown];
 }
 
