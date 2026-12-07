@@ -195,14 +195,14 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 
 - (void)testAddingAndActivatingMonitors
 {
-    XCTAssertTrue(kscm_addMonitor(&g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor), @"Monitor should be successfully added.");
     kscm_enableMonitors();
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after activation.");
 }
 
 - (void)testNotifyPostSystemEnableFiresCallback
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     XCTAssertFalse(g_dummyPostSystemEnabled, @"Post-system-enable should not have fired yet.");
     kscm_notifyPostSystemEnable();
@@ -211,7 +211,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 
 - (void)testNotifyPostSystemEnableSkipsDisabledMonitors
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     // Don't enable — monitor stays disabled
     XCTAssertFalse(g_dummyEnabledState);
     kscm_notifyPostSystemEnable();
@@ -220,7 +220,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 
 - (void)testDisablingAllMonitors
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled before disabling.");
     kscm_disableAllMonitors();  // Disable all monitors
@@ -229,7 +229,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 
 - (void)testAddMonitorWithNullAPI
 {
-    XCTAssertFalse(kscm_addMonitor(NULL), @"Adding a NULL monitor should return false.");
+    XCTAssertFalse(kscm_addPluginMonitor(NULL), @"Adding a NULL monitor should return false.");
     kscm_enableMonitors();
     // No assertion needed, just verifying no crash occurred
 }
@@ -237,7 +237,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 - (void)testRemovingMonitor
 {
     // Add the dummy monitor first
-    XCTAssertTrue(kscm_addMonitor(&g_dummyMonitor), @"Monitor should be successfully added.");
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor), @"Monitor should be successfully added.");
     kscm_enableMonitors();
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after adding.");
 
@@ -252,26 +252,31 @@ extern void kscm_testcode_clearHandlingFatalException(void);
     // Stated against ksdebug_isBeingTraced() so the test holds with or without a debugger attached.
     const bool expectedUnderMask = !ksdebug_isBeingTraced();
 
+    // Flags are read when a monitor is added, so each case registers it afresh.
     g_dummyMonitor.monitorFlags = debuggerUnsafeMonitorFlags;
+    kscm_addPluginMonitor(&g_dummyMonitor);
     kscm_setMonitorEnabled(&g_dummyMonitor, true);
     bool isEnabled = g_dummyEnabledState;
     XCTAssertEqual(isEnabled, expectedUnderMask, @"A debugger-unsafe monitor stays disabled under a debugger");
     kscm_setMonitorEnabled(&g_dummyMonitor, false);
     isEnabled = g_dummyEnabledState;
     XCTAssertFalse(isEnabled);
+    kscm_removeMonitor(&g_dummyMonitor);
 
     // Control: a monitor without the flag enables either way.
     g_dummyMonitor.monitorFlags = dummyMonitorFlags;
+    kscm_addPluginMonitor(&g_dummyMonitor);
     kscm_setMonitorEnabled(&g_dummyMonitor, true);
     isEnabled = g_dummyEnabledState;
     XCTAssertTrue(isEnabled);
+    kscm_removeMonitor(&g_dummyMonitor);
 }
 
 #pragma mark - Monitor Exception Handling Tests
 
 - (void)testHandlingFatalException
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
@@ -291,7 +296,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 
 - (void)testHandlingNonFatalException
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
@@ -311,7 +316,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 
 - (void)testHeapAllocAsyncSafety
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
@@ -329,7 +334,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 
 - (void)testHeapAllocNoAsyncSafety
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     KSCrash_MonitorContext *ctx = NULL;
     ctx = dummyExceptionHandlerCallbacks.notify(
@@ -356,7 +361,7 @@ static atomic_int g_counter = 0;
 #if KSCRASH_HAS_THREADS_API
 - (void)testThreadsStoppedToCaptureTraces
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     KSCrash_MonitorContext *ctx = NULL;
 
@@ -421,7 +426,7 @@ static atomic_int g_counter = 0;
     // - set isFatal
     // - clear shouldRecordThreads
 
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     KSCrash_MonitorContext *ctx = NULL;
 
@@ -455,7 +460,7 @@ static atomic_int g_counter = 0;
     // - set isFatal
     // - clear shouldRecordThreads
 
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     KSCrash_MonitorContext *ctx = NULL;
 
@@ -485,7 +490,7 @@ static atomic_int g_counter = 0;
 {
     // Unrelated exceptions after a non-fatal exception should process normally (not be delayed).
 
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     __block KSCrash_MonitorContext *ctx = NULL;
 
@@ -534,7 +539,7 @@ static atomic_int g_counter = 0;
     // Nothing waits on a report in flight. A write suspends every thread and unwinds every
     // stack, so any spin short enough for a crash path would expire long before it finished
     // and the event would proceed anyway: waiting would cost delay and buy no exclusion.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
 
     KSCrash_MonitorContext *inFlight = dummyExceptionHandlerCallbacks.notify(
@@ -591,7 +596,7 @@ static atomic_int g_counter = 0;
     // which keeps its slot deliberately. Proven by what happens after: the slot table only
     // resets its index once every slot is free, so a single leaked slot would keep the
     // index climbing and the run below would eventually be told to exit immediately.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
 
     KSCrash_MonitorContext *inFlight = dummyExceptionHandlerCallbacks.notify(
@@ -626,7 +631,7 @@ static atomic_int g_counter = 0;
     // process-wide record of the last report written names whichever finished most
     // recently, which can belong to a handler that is perfectly healthy, and a recrash
     // rewriting that file would destroy it.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
 
     KSCrash_MonitorContext *mine = dummyExceptionHandlerCallbacks.notify(
@@ -666,7 +671,7 @@ static atomic_int g_counter = 0;
 {
     // The handler crashed before it got as far as a report, so there is no file to turn
     // into a recrash report and the event is written as a report of its own instead.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
 
     KSCrash_MonitorContext *mine = dummyExceptionHandlerCallbacks.notify(
@@ -687,7 +692,7 @@ static atomic_int g_counter = 0;
     // Our own handler crashing is never optional. An event carrying the yield flag that
     // turns out to be a recrash is handled as a recrash rather than dropped, whatever a
     // report in flight would otherwise mean for it.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
 
     KSCrash_MonitorContext *inFlight = dummyExceptionHandlerCallbacks.notify(
@@ -711,7 +716,7 @@ static atomic_int g_counter = 0;
 {
     // The whole point of the gate: a hang the watchdog noticed, or any other capture nobody
     // asked for, steps aside rather than being written beside a report already in flight.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
 
     XCTAssertFalse([self yieldingEventFromAnotherThreadIsRefused],
@@ -747,7 +752,7 @@ static atomic_int g_counter = 0;
     // If too many unrelated exceptions occur simultaneously, the handler should be uninstalled and the exceptions
     // ignored.
 
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     KSCrash_MonitorContext *ctx = NULL;
     __block _Atomic(int) exitImmediatelyCount = 0;
@@ -792,7 +797,7 @@ static atomic_int g_counter = 0;
 
 - (void)testHandleExceptionAddsContextualInfoFatal
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
@@ -808,7 +813,7 @@ static atomic_int g_counter = 0;
 
 - (void)testHandleExceptionAddsContextualInfoNonFatal
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
@@ -824,7 +829,7 @@ static atomic_int g_counter = 0;
 
 - (void)testHandleExceptionRestoresOriginalHandlers
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after activation.");
     KSCrash_MonitorContext *ctx = NULL;
@@ -839,7 +844,7 @@ static atomic_int g_counter = 0;
 
 - (void)testHandleExceptionReturnsResult
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     KSCrash_MonitorContext *ctx = NULL;
@@ -854,7 +859,7 @@ static atomic_int g_counter = 0;
 
 - (void)testFinalizeCalledForNonFatalWithFinalizeTrue
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     kscm_setFinalizeReportCallback(myFinalizeCallback);
@@ -872,7 +877,7 @@ static atomic_int g_counter = 0;
 
 - (void)testFinalizeNotCalledForFatalWithFinalizeTrue
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     kscm_setFinalizeReportCallback(myFinalizeCallback);
@@ -888,7 +893,7 @@ static atomic_int g_counter = 0;
 
 - (void)testFinalizeNotCalledWithFinalizeFalse
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     kscm_setFinalizeReportCallback(myFinalizeCallback);
@@ -907,7 +912,7 @@ static atomic_int g_counter = 0;
     // The gate exists because a locally fatal event is about to die and finalization does
     // ObjC/JSON/file I/O. A remote subject's death is not this process's: nothing was
     // suspended and the reporter is healthy, so finalization may run.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
     kscm_setFinalizeReportCallback(myFinalizeCallback);
@@ -931,7 +936,7 @@ static atomic_int g_counter = 0;
 #if KSCRASH_HAS_THREADS_API
 - (void)testRemoteSubjectDoesNotSuspendThreads
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
@@ -977,7 +982,7 @@ static atomic_int g_counter = 0;
 
 - (void)testRemoteSubjectFatalDoesNotLatchFatalStateOrDisableMonitors
 {
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
@@ -1002,7 +1007,7 @@ static atomic_int g_counter = 0;
 {
     // The is-writing and did-write report callbacks receive only the plan, not the monitor
     // context, so the plan is the only place they can tell whose death `isFatal` means.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
@@ -1053,7 +1058,7 @@ static atomic_int g_counter = 0;
     // in place, destroying it. An observed subject is passed as MACH_PORT_NULL, which
     // must not match a live slot; naming the thread still must, since that is a real
     // recrash for a fault delivered to a different handler thread.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 
@@ -1079,7 +1084,7 @@ static atomic_int g_counter = 0;
     // A freed handler slot reads as 0. MACH_PORT_NULL (also 0) as the offending thread must
     // not match it and fabricate a recrash. Construct the hole: slot 0 freed while slot 1
     // is still active, so the next notify gets slot 2 with a zeroed slot below it.
-    kscm_addMonitor(&g_dummyMonitor);
+    kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     kscm_setEventCallbackWithResult(myEventCallback);
 

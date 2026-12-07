@@ -377,25 +377,24 @@ static void deleteReportSidecarsForReport(const char *reportID, const KSCrashRep
 
 // Order monitors by priority ascending, so a higher-priority monitor stitches last and wins on any
 // overlapping keys. Ties break on monitor id for a stable order regardless of directory listing order.
-// Compares KSCrashMonitorAPI values, not pointers: the stitch loops copy each API by value so a
-// monitor removed concurrently (kscm_removeMonitor) can't leave a dangling registry pointer held
-// across the whole readdir/sort/stitch walk.
+// Compares copies, not registry pointers: the stitch loops copy each monitor by value so a monitor
+// removed concurrently (kscm_removeMonitor) can't leave a dangling registry pointer held across the
+// whole readdir/sort/stitch walk.
 static int compareMonitorPriority(const void *a, const void *b)
 {
-    const KSCrashMonitorAPI *ma = (const KSCrashMonitorAPI *)a;
-    const KSCrashMonitorAPI *mb = (const KSCrashMonitorAPI *)b;
-    if (ma->priority != mb->priority) {
-        return ma->priority < mb->priority ? -1 : 1;
+    const KSCrashStitchableMonitor *ma = (const KSCrashStitchableMonitor *)a;
+    const KSCrashStitchableMonitor *mb = (const KSCrashStitchableMonitor *)b;
+    if (ma->api.priority != mb->api.priority) {
+        return ma->api.priority < mb->api.priority ? -1 : 1;
     }
-    const char *ida = ma->monitorId != NULL ? ma->monitorId(ma->context) : "";
-    const char *idb = mb->monitorId != NULL ? mb->monitorId(mb->context) : "";
-    return strncmp(ida, idb, KSCRASH_MONITOR_ID_MAX_LENGTH);
+    return strncmp(ma->monitorId, mb->monitorId, KSCRASH_MONITOR_ID_MAX_LENGTH);
 }
 
 // Apply one monitor's stitch, returning the (possibly replaced) report.
-static NSDictionary *applyStitch(NSDictionary *report, const KSCrashMonitorAPI *api, const char *sidecarPath,
+static NSDictionary *applyStitch(NSDictionary *report, const KSCrashStitchableMonitor *monitor, const char *sidecarPath,
                                  KSCrashSidecarScope scope, bool *stitchFailed)
 {
+    const KSCrashMonitorAPI *api = &monitor->api;
     CFDictionaryRef stitched = NULL;
     @try {
         stitched = api->createStitchedReport((__bridge CFDictionaryRef)report, sidecarPath, scope, api->context);
@@ -403,8 +402,7 @@ static NSDictionary *applyStitch(NSDictionary *report, const KSCrashMonitorAPI *
         // The walk runs under the store mutex; an exception unwinding through the C frames
         // above would leave it locked forever. Contain the callback and count it as a
         // stitch failure instead.
-        const char *monitorId = api->monitorId != NULL ? api->monitorId(api->context) : "<unknown>";
-        KSLOG_ERROR(@"Stitch callback for %s threw %@: %@", monitorId, exception.name, exception.reason);
+        KSLOG_ERROR(@"Stitch callback for %s threw %@: %@", monitor->monitorId, exception.name, exception.reason);
         stitched = NULL;
     }
     if (stitched != NULL) {
@@ -426,36 +424,40 @@ static NSDictionary *applyStitch(NSDictionary *report, const KSCrashMonitorAPI *
 
 // Resolve one sidecar directory entry to its monitor, or NULL when the entry doesn't name a
 // registered monitor with a stitchable sidecar. `reportID` is only meaningful for the report scope.
+// `monitorId` receives the id the monitor was looked up by.
 typedef const KSCrashMonitorAPI *(*SidecarMonitorForEntryFunc)(const struct dirent *ent,
                                                                const KSCrashReportStoreCConfiguration *config,
-                                                               const char *reportID);
+                                                               const char *reportID, char *monitorId,
+                                                               size_t monitorIdSize);
 
 // Report-scope entries are monitor directory names. Whether the monitor has a sidecar for
 // this particular report is decided where the path is built, in the stitch loop.
 static const KSCrashMonitorAPI *reportSidecarMonitorForEntry(const struct dirent *ent,
                                                              __unused const KSCrashReportStoreCConfiguration *config,
-                                                             __unused const char *reportID)
+                                                             __unused const char *reportID, char *monitorId,
+                                                             size_t monitorIdSize)
 {
     const KSCrashMonitorAPI *api = kscm_getMonitor(ent->d_name);
     if (api == NULL || api->createStitchedReport == NULL) {
         return NULL;
     }
+    strlcpy(monitorId, ent->d_name, monitorIdSize);
     return api;
 }
 
 // Run-scope entries are `<monitorId>.ksscr` files inside the run's directory.
 static const KSCrashMonitorAPI *runSidecarMonitorForEntry(const struct dirent *ent,
                                                           __unused const KSCrashReportStoreCConfiguration *config,
-                                                          __unused const char *reportID)
+                                                          __unused const char *reportID, char *monitorId,
+                                                          size_t monitorIdSize)
 {
     // Strip .ksscr extension to get monitorId
-    char monitorId[256];
     const char *dot = strrchr(ent->d_name, '.');
     if (dot == NULL || strncmp(dot, ".ksscr", sizeof(".ksscr")) != 0) {
         return NULL;
     }
     size_t nameLen = (size_t)(dot - ent->d_name);
-    if (nameLen == 0 || nameLen >= sizeof(monitorId)) {
+    if (nameLen == 0 || nameLen >= monitorIdSize) {
         return NULL;
     }
     memcpy(monitorId, ent->d_name, nameLen);
@@ -476,16 +478,17 @@ static NSDictionary *stitchSidecarsIntoReport(NSDictionary *report, DIR *dir, KS
                                               const char *reportID, const char *runID,
                                               SidecarMonitorForEntryFunc monitorForEntry, bool *stitchFailed)
 {
-    // Copy each matching API by value so the walk never holds registry pointers across the
+    // Copy each matching monitor by value so the walk never holds registry pointers across the
     // readdir/sort/stitch phases (a concurrently removed monitor would leave them dangling).
-    KSCrashMonitorAPI monitors[KSCRS_MAX_STITCHES];
+    KSCrashStitchableMonitor monitors[KSCRS_MAX_STITCHES];
     size_t count = 0;
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.') {
             continue;
         }
-        const KSCrashMonitorAPI *api = monitorForEntry(ent, config, reportID);
+        char monitorId[KSCRASH_MONITOR_ID_MAX_LENGTH];
+        const KSCrashMonitorAPI *api = monitorForEntry(ent, config, reportID, monitorId, sizeof(monitorId));
         if (api == NULL) {
             continue;
         }
@@ -499,18 +502,17 @@ static NSDictionary *stitchSidecarsIntoReport(NSDictionary *report, DIR *dir, KS
             }
             break;
         }
-        monitors[count++] = *api;
+        monitors[count].api = *api;
+        strlcpy(monitors[count].monitorId, monitorId, sizeof(monitors[count].monitorId));
+        count++;
     }
     closedir(dir);
 
     qsort(monitors, count, sizeof(*monitors), compareMonitorPriority);
     NSDictionary *result = report;
     for (size_t i = 0; i < count; i++) {
-        const KSCrashMonitorAPI *api = &monitors[i];
-        const char *monitorId = api->monitorId != NULL ? api->monitorId(api->context) : NULL;
-        if (monitorId == NULL) {
-            continue;
-        }
+        const KSCrashStitchableMonitor *monitor = &monitors[i];
+        const char *monitorId = monitor->monitorId;
         char sidecarPath[KSCRS_MAX_PATH_LENGTH];
         bool builtPath =
             scope == KSCrashSidecarScopeReport
@@ -526,7 +528,7 @@ static NSDictionary *stitchSidecarsIntoReport(NSDictionary *report, DIR *dir, KS
         if (access(sidecarPath, F_OK) != 0) {
             continue;
         }
-        result = applyStitch(result, api, sidecarPath, scope, stitchFailed);
+        result = applyStitch(result, monitor, sidecarPath, scope, stitchFailed);
     }
     return result;
 }
@@ -538,7 +540,7 @@ static NSDictionary *stitchSidecarsIntoReport(NSDictionary *report, DIR *dir, KS
 // input retained, the unhandled-scope convention.
 static NSDictionary *stitchFinalPassIntoReport(NSDictionary *report, bool *stitchFailed)
 {
-    KSCrashMonitorAPI monitors[KSCRS_MAX_STITCHES];
+    KSCrashStitchableMonitor monitors[KSCRS_MAX_STITCHES];
     size_t count = kscm_copyStitchableMonitors(monitors, KSCRS_MAX_STITCHES);
     qsort(monitors, count, sizeof(*monitors), compareMonitorPriority);
     NSDictionary *result = report;

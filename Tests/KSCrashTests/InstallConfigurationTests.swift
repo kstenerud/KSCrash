@@ -157,8 +157,9 @@ final class InstallConfigurationTests: XCTestCase {
             guard case .invalidConfiguration? = error as? InstallError else { return XCTFail("\(error)") }
         }
         plugin.api.pointee.notifyPostSystemEnable = { _ in }
+        // The event hook is optional; the core skips a plugin without one.
         plugin.api.pointee.addContextualInfoToEvent = nil
-        XCTAssertThrowsError(try config.validate())
+        XCTAssertNoThrow(try config.validate())
     }
 
     func test_validate_boundsThePluginCount() {

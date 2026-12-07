@@ -788,7 +788,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testStitchOnRead"];
 
     KSCrashMonitorAPI api = [self makeTestStitchMonitorAPI];
-    kscm_addMonitor(&api);
+    kscm_addPluginMonitor(&api);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];
@@ -812,7 +812,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     kscma_initAPI(&api);
     api.monitorId = throwingMonitorId;
     api.createStitchedReport = throwingStitchReport;
-    kscm_addMonitor(&api);
+    kscm_addPluginMonitor(&api);
 
     NSString *reportID = [self writeReportWithRunId:[[NSUUID UUID] UUIDString]];
 
@@ -843,7 +843,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     kscma_initAPI(&api);
     api.monitorId = finalPassMonitorId;
     api.createStitchedReport = finalPassStitchReport;
-    kscm_addMonitor(&api);
+    kscm_addPluginMonitor(&api);
 
     // No sidecars anywhere: the final pass alone must reach the monitor.
     NSString *reportID = [self writeReportWithRunId:[[NSUUID UUID] UUIDString]];
@@ -868,7 +868,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
         strlcpy(g_lifecycleSessionsPath, _storeConfig.runSummariesPath, sizeof(g_lifecycleSessionsPath));
         kscm_setSummarySidecarPathProvider(lifecycleSummarySidecarPath);
         KSCrashMonitorAPI *api = kscm_lifecycle_getAPI();
-        XCTAssertTrue(kscm_addMonitor(api));
+        XCTAssertTrue(kscm_addPluginMonitor(api));
         XCTAssertFalse(api->isEnabled(api->context), @"The fixture must not create a live Lifecycle sidecar");
 
         XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath:@(_storeConfig.runSummariesPath)
@@ -969,8 +969,8 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     // Higher priority stitches last and wins the shared key: B wins here.
     apiA.priority = 0;
     apiB.priority = 10;
-    kscm_addMonitor(&apiA);
-    kscm_addMonitor(&apiB);
+    kscm_addPluginMonitor(&apiA);
+    kscm_addPluginMonitor(&apiB);
     NSString *reportID = [self writeReportWithRunId:runId];
     char *raw = kscrs_readReport(reportID.UTF8String, &_storeConfig, NULL);
     NSData *data = [NSData dataWithBytesNoCopy:raw length:strlen(raw) freeWhenDone:YES];
@@ -983,8 +983,8 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     // directory listing.
     apiA.priority = 10;
     apiB.priority = 0;
-    kscm_addMonitor(&apiA);
-    kscm_addMonitor(&apiB);
+    kscm_addPluginMonitor(&apiA);
+    kscm_addPluginMonitor(&apiB);
     NSString *reportID2 = [self writeReportWithRunId:runId];
     char *raw2 = kscrs_readReport(reportID2.UTF8String, &_storeConfig, NULL);
     NSData *data2 = [NSData dataWithBytesNoCopy:raw2 length:strlen(raw2) freeWhenDone:YES];
@@ -999,7 +999,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testNoStitchNoSidecar"];
 
     KSCrashMonitorAPI api = [self makeTestStitchMonitorAPI];
-    kscm_addMonitor(&api);
+    kscm_addPluginMonitor(&api);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID = [self writeReportWithRunId:runId];
@@ -1037,7 +1037,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     [self prepareStoreWithRunSidecars:@"testStitchMultiple"];
 
     KSCrashMonitorAPI api = [self makeTestStitchMonitorAPI];
-    kscm_addMonitor(&api);
+    kscm_addPluginMonitor(&api);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     NSString *reportID1 = [self writeReportWithRunId:runId];

@@ -81,7 +81,7 @@ void kscm_notifyPostSystemEnable(void);
 void kscm_disableAllMonitors(void);
 
 /**
- * Adds a crash monitor to the system.
+ * Adds a plugin monitor to the system.
  *
  * @param api Pointer to the monitor's API.
  * @return `true` if the monitor was successfully added, `false` if it was not.
@@ -92,8 +92,37 @@ void kscm_disableAllMonitors(void);
  * added, it does not guarantee that the monitor will be activated. Activation
  * depends on various factors, including the environment, debugger presence,
  * and async safety requirements.
+ *
+ * The system holds a plugin's enabled state, and never asks the plugin for it.
  */
-bool kscm_addMonitor(const KSCrashMonitorAPI *api);
+bool kscm_addPluginMonitor(const KSCrashMonitorAPI *api);
+
+/**
+ * Adds a built-in monitor, one whose every callback is written to run inside a crash handler.
+ * For the built-in monitor table only; everything else registers with kscm_addPluginMonitor.
+ *
+ * @param api Pointer to the monitor's API.
+ * @return `true` if the monitor was successfully added, `false` if it was not.
+ */
+bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api);
+
+/** Set one registered monitor's enabled state, outside the bulk enable pass.
+ *
+ * Applies the same debugger policy as `kscm_enableMonitors`: while a debugger is attached, a
+ * monitor flagged `KSCrashMonitorFlagDebuggerUnsafe` stays disabled. It skips the bulk pass's
+ * any-monitor-active accounting, and does nothing for a monitor that is not registered.
+ *
+ * @param api The monitor's API, as registered.
+ * @param isEnabled The state to set.
+ */
+void kscm_setMonitorEnabled(const KSCrashMonitorAPI *api, bool isEnabled);
+
+/** Whether the monitor registered under `monitorId` is enabled.
+ *
+ * @param monitorId The monitor's id.
+ * @return false when no monitor is registered under that id.
+ */
+bool kscm_isMonitorEnabledById(const char *monitorId);
 
 /**
  * Removes a crash monitor from the system.
@@ -104,12 +133,12 @@ bool kscm_addMonitor(const KSCrashMonitorAPI *api);
  */
 void kscm_removeMonitor(const KSCrashMonitorAPI *api);
 
-/** Copy every registered monitor api that implements createStitchedReport into `buffer`,
- * by value, up to `capacity`. Drives the final stitch pass (KSCrashSidecarScopeFinal).
+/** Copy every registered monitor that implements createStitchedReport into `buffer`, by value,
+ * up to `capacity`. Drives the final stitch pass (KSCrashSidecarScopeFinal).
  *
- * @return The number of apis copied.
+ * @return The number of monitors copied.
  */
-size_t kscm_copyStitchableMonitors(KSCrashMonitorAPI *buffer, size_t capacity);
+size_t kscm_copyStitchableMonitors(KSCrashStitchableMonitor *buffer, size_t capacity);
 
 /**
  * Sets the callback for event capture allowing to capture the result of capturing the event.
