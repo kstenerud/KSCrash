@@ -844,6 +844,43 @@ final class CrashReportEncodingTests: XCTestCase {
         }
     }
 
+    /// The System stitch writes `app_start_time` and `boot_time` in whole seconds, so a report
+    /// encoded from the model has to carry the same strings as the stored report it came from.
+    func testExampleReportsKeepTheirStartAndBootTimeStrings() throws {
+        let urls = try XCTUnwrap(Bundle.module.urls(forResourcesWithExtension: "json", subdirectory: nil))
+        var compared = 0
+        for url in urls {
+            let originalData = try Data(contentsOf: url)
+            let report = try JSONDecoder().decode(Report.self, from: originalData)
+            let original = try XCTUnwrap(JSONSerialization.jsonObject(with: originalData) as? [String: Any])
+            let reencoded = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
+            let originalSystem = original["system"] as? [String: Any]
+            let reencodedSystem = reencoded["system"] as? [String: Any]
+            for key in ["app_start_time", "boot_time"] {
+                guard let string = originalSystem?[key] as? String else { continue }
+                XCTAssertEqual(reencodedSystem?[key] as? String, string, "\(url.lastPathComponent) \(key)")
+                compared += 1
+            }
+        }
+        XCTAssertGreaterThan(compared, 0)
+    }
+
+    func testEncodingDropsTheFractionOfStartAndBootTimes() throws {
+        let report = Report(
+            crash: Report.Crash(error: CrashError(type: .mach)),
+            report: ReportInfo(id: testReportID("start-boot-times")),
+            system: SystemInfo(
+                appStartTime: Date(timeIntervalSince1970: 1_700_000_000.75),
+                bootTime: Date(timeIntervalSince1970: 1_699_900_000))
+        )
+
+        let dict = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any]
+        let system = try XCTUnwrap(dict?["system"] as? [String: Any])
+        XCTAssertEqual(system["app_start_time"] as? String, "2023-11-14T22:13:20Z")
+        XCTAssertEqual(system["boot_time"] as? String, "2023-11-13T18:26:40Z")
+    }
+
     func testRoundTripProcessStartTimes() throws {
         let report = Report(
             crash: Report.Crash(error: CrashError(type: .mach)),
