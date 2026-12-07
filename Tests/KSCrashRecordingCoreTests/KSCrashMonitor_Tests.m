@@ -155,11 +155,12 @@ extern void kscm_testcode_clearHandlingFatalException(void);
 - (void)tearDown
 {
     kscm_testcode_restoreState(g_savedMonitorState);
-    // Tests here deliberately latch the process-global fatal-exception state, and it outlives
-    // this suite: other bundles sharing the process then have their events refused, and the
-    // MetricKit end-to-end test skips itself rather than failing, so a real regression there
-    // would ship green. Clear just the latch. Not resetState, which also wipes the registered
-    // monitors and the pipeline callbacks and would leave later suites with no monitor system.
+    // Tests here notify events they never hand to the handler, which leaves the process-global
+    // count of reports in flight raised. It outlives this suite: other bundles sharing the
+    // process then have every event that yields to a report in flight refused. This clears it,
+    // along with the fatal flag these tests set, which nothing reads. Not resetState, which
+    // also wipes the registered monitors and the pipeline callbacks and would leave later
+    // suites with no monitor system.
     kscm_testcode_clearHandlingFatalException();
     [super tearDown];
 }
