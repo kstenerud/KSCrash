@@ -75,6 +75,9 @@ extern "C" {
 #include "KSCrashMonitorAPI.h"
 #include "KSCrashNamespace.h"
 
+/** The monitor's id. */
+#define KSCrashMonitorID_Watchdog "Watchdog"
+
 /** Access the Monitor API.
  */
 KSCrashMonitorAPI *kscm_watchdog_getAPI(void);

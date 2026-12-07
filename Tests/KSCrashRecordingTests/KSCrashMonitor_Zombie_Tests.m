@@ -49,7 +49,7 @@
 - (void)testMonitorId
 {
     KSCrashMonitorAPI *api = kscm_zombie_getAPI();
-    const char *mid = api->monitorId(NULL);
+    const char *mid = api->monitorId;
     XCTAssertTrue(strcmp(mid, "Zombie") == 0, @"Expected monitorId 'Zombie', got '%s'", mid);
 }
 

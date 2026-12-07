@@ -36,6 +36,9 @@ extern "C" {
  */
 void kscm_enableSwapCxaThrow(void);
 
+/** The monitor's id. */
+#define KSCrashMonitorID_CPPException "CPPException"
+
 /** Access the Monitor API.
  */
 KSCrashMonitorAPI *kscm_cppexception_getAPI(void);
