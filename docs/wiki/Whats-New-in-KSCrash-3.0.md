@@ -153,6 +153,29 @@ config.plugins = [MyMonitor.plugin()]
 an event and returns the written report, and the per-event payload is delivered
 back to `writeReportSection` typed rather than as a void pointer.
 
+### A monitor's life
+
+The monitors of a run are chosen at install and fixed from then on: the ones
+`config.monitors` selects and the ones in `config.plugins`. Nothing is added,
+removed, started or stopped while the app runs, so a monitor has no "enabled"
+switch to read or to guard.
+
+The system calls a monitor at these moments:
+
+- `init(host:configuration:)`, when `.plugin(...)` creates it. Keep the host
+  and the configuration, and start nothing. The host cannot report events yet.
+- `install()`, during the install, to tell it to start. Return whether it
+  started. A monitor that returns `false` is not running: it gets none of the
+  calls below, and the install goes on without it.
+- `allMonitorsDidInstall()`, once every monitor has been started, and
+  `runContextDidBecomeReady()`, once KSCrash knows how the previous run ended.
+  A monitor that reports something about the previous run does it in the
+  second.
+- `uninstall()`, when the system wants it to stop reporting. Give back what
+  `install()` set up.
+
+Each has a default, so a monitor implements only the ones it has work for.
+
 ### How a section gets written
 
 `writeReportSection` is called while a report is being written, so it is worth
@@ -168,33 +191,60 @@ raw C writer in `ReportSectionWriter`, and calls you. What you write lands under
 
 Two consequences worth knowing:
 
-- A `nil` payload writes the report **without** your section, which is what
-  corpse capture uses for a snapshot-less capture.
+- A `nil` payload writes the report **without** your values:
+  `writeReportSection` is not called for that event. Corpse capture uses this
+  for a snapshot-less capture.
 - If your type does not conform to `ReportSectionWriting`, the bridge leaves the
   C hook `nil`, so you produce no key at all rather than an empty object.
 
-**None of this is async-signal-safe, and it does not need to be.** Because the
-writer only asks the monitor named on the event, your `writeReportSection` runs
-only for events your own monitor raised, and a Swift monitor raises those from
-a healthy process. A real crash arrives carrying `Signal` or `MachException`,
-so the C monitor is asked and yours is not. The layer is not unsafe-but-careful;
-it is unreachable from a handler.
+### What runs inside a crash handler
 
-That is also why Swift is available here at all: protocol dispatch, ARC,
-allocation and locking are all off limits once a signal or Mach exception
-handler is running, and this layer uses every one of them.
+None of the protocol's methods do. The writer only asks the monitor named on
+the event, so your `writeReportSection` runs only for events your own monitor
+raised, and a Swift monitor raises those from a healthy process. A real crash
+arrives carrying `Signal` or `MachException`, so the C monitor is asked and
+yours is not. `host.handle` also refuses an event that would suspend this
+process's threads to record them (`EventError.suspendsThisProcess`): your Swift
+runs while the report is written, and a suspended thread can hold a lock it
+needs.
 
-The crash-time monitors stay in C for that reason. If you are catching signals
-or Mach exceptions, you are writing a `KSCrashMonitorAPI` table under the
-async-signal-safety rules and wrapping it with `CMonitorPlugin(api:)`; the Swift
-layer is not an option there, and choosing it would put a malloc in a signal
-handler.
+That is why Swift is available here at all: protocol dispatch, ARC, allocation
+and locking are all off limits once a signal or Mach exception handler is
+running, and this layer uses every one of them.
+
+A monitor that has something to do at the moment of a crash says so through
+`unsafeCallbacks`, which holds C function pointers:
+
+```swift
+var unsafeCallbacks: UnsafeMonitorCallbacks {
+    UnsafeMonitorCallbacks(willHandleEvent: mymonitor_willHandleEvent)  // a C function
+}
+```
+
+`willHandleEvent` is called when an event is about to be handled, while your
+monitor is running. The event can be any monitor's, a crash included, so the
+call can come from inside a crash handler with the other threads suspended. The
+function must be async-signal-safe C: no allocation, no locks, no Swift and no
+Objective-C, and a Swift closure passed as `@convention(c)` is still Swift.
+Keep it short, since everything it does delays the report.
+
+Prefer a sidecar: record data as the app runs and merge it into the report at
+delivery, with `ReportStitching` below. Use the hook only for a value that has
+to be read at the moment of the event. `DiskMonitor` uses it for one number,
+the free storage at the time of the event.
+
+Detecting a crash is still C. If you are catching signals or Mach exceptions,
+you are writing a `KSCrashMonitorAPI` table under the async-signal-safety rules
+and wrapping it with `CMonitorPlugin(api:)`. The
+[migration guide](Migration-Guide-for-KSCrash-2.6-to-3.0) lists what changed in
+that table.
 
 ### Adding to a report later: ReportStitching
 
 Writing a section happens while the report is being written. `ReportStitching`
-is the other opportunity, at **delivery** time, when the store reads a report to
-send it, typically on a later launch:
+is the other opportunity, at **delivery** time, when a report is completed:
+when the store reads it to send it, typically on a later launch, or right away
+for a report that is finalized in its own run:
 
 ```swift
 func stitchedReport(_ report: [String: Any], sidecarURL: URL?,
@@ -214,11 +264,21 @@ You get called once per sidecar of yours, with `scope` saying which kind it was
 more with `scope == .final` and no `sidecarURL`, after all sidecars have been
 stitched, so you can adjust the report using what is now in it.
 
+Take what you add only from the report and the sidecar. The report can be from
+an earlier run, so nothing in this process's memory describes it. The call
+never comes from inside a crash handler, and it must not call into the report
+store.
+
 Throwing means the stitch failed: during finalization the write-back is
 abandoned so the report is retried on the next read, and on a normal read the
-original is kept silently. Throwing on the final pass is the same as returning
-the report unchanged, since with no sidecar to reread a retry cannot go
-differently.
+original is kept silently. So throw only for a failure a later try could get
+past. For a sidecar that is missing, or unreadable for good, return the report
+unchanged. Throwing on the final pass is the same as returning the report
+unchanged, since with no sidecar to reread a retry cannot go differently.
+
+A saved report is stitched by the monitors of the launch that sends it. A
+monitor left out of a later launch does not stitch the reports it saved
+earlier, and they go out without what it would have added.
 
 Like section writing, this is a conformance rather than a defaulted method, and
 that is deliberate. A default cannot tell a monitor that meant to implement the

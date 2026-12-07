@@ -128,6 +128,12 @@ config.monitors = [.machExceptions, .signals, .nsExceptions, .hangs]
 UserReported and the infrastructure monitors (System, Lifecycle, UserInfo,
 Resource) can no longer be turned off; they capture nothing on their own.
 
+The monitors of a run are the ones the install is given, built-in and plugin
+alike. None can be added, removed, started or stopped after `install` returns.
+A saved report is completed by the monitors of the launch that sends it, so a
+monitor left out of a later launch does not add its part to the reports it
+saved earlier.
+
 ## Plugins
 
 Linking `DiscSpaceMonitor` or `BootTimeMonitor` no longer enables anything, and
@@ -143,9 +149,13 @@ let metricKit = KSCrash.shared.installedPlugin(MetricKitMonitor.self)
 The products are renamed `DiskMonitor` and `BootMonitor` (`import
 KSCrashDiskMonitor` / `KSCrashBootMonitor`); both are pure Swift now, and
 `storage` / `freeStorage` / `boot_time` land in the report's `system` section
-at delivery. Custom monitors conform to
-`MonitorPlugin` (module `KSCrashMonitorPlugins`); a C monitor table wraps in
-`CMonitorPlugin(api:)`.
+at delivery.
+
+A custom monitor in Swift is a `CrashMonitor` conformance (module
+`KSCrashMonitorPlugins`), registered with `MyMonitor.plugin()`; see
+[Writing a monitor in Swift](Whats-New-in-KSCrash-3.0#writing-a-monitor-in-swift).
+A C monitor table wraps in `CMonitorPlugin(api:)`, and the table itself
+changed: see [C monitor tables](#c-monitor-tables).
 
 KSCrash no longer links UIKit. The `UIMonitor` product (`import
 KSCrashUIMonitor`) holds what needs it: register `UIMonitor.plugin()` to have
@@ -301,6 +311,42 @@ Building it takes Xcode 26 or later (Swift tools 6.2).
 supported path for embedders that cannot take Swift (the namespaced-library
 setup uses it). The C user-info setters are gone; metadata is Swift-only.
 
+### C monitor tables
+
+A monitor written as a `KSCrashMonitorAPI` table describes itself with data
+now, and is told to start and stop where it used to be switched on and off.
+The system copies the table once, when the monitor is added, so a change made
+to it afterwards has no effect.
+
+| 2.6 `KSCrashMonitorAPI`                    | 3.0                                             |
+| ------------------------------------------ | ----------------------------------------------- |
+| `kscma_initAPI(&api)`, then set the slots  | removed. Write the table yourself; a slot left `NULL` is a callback the monitor does not have |
+| `monitorId(context)` callback              | `monitorId` field. The one required member      |
+| `monitorFlags(context)` callback           | `flags` field                                   |
+| `setEnabled(true, context)`                | `onInstall(context)`, which returns whether the monitor started |
+| `setEnabled(false, context)`               | `onUninstall(context)`                          |
+| `isEnabled(context)`                       | removed. The system holds whether a monitor is running, and no monitor is asked |
+| `addContextualInfoToEvent`                 | `willHandleEvent`                               |
+| `notifyPostMonitorsEnabled`                | `notifyAllMonitorsInstalled`                    |
+| `notifyPostSystemEnable`                   | `notifyRunContextReady`                         |
+| `init`, `writeInReportSection`, `createStitchedReport` | unchanged                           |
+| (none)                                     | `priority` field: the order monitors stitch in, higher applied last. 0 by default |
+| `kscm_addMonitor`, `kscm_removeMonitor`, `kscm_enableMonitors`, `kscm_disableAllMonitors` | not for callers any more. A monitor is given to the install (`plugins`) and stays for the run |
+
+What a monitor can rely on changed with the names:
+
+- A monitor is running from the moment its `onInstall` returns true until its
+  `onUninstall` is called. It never has to ask.
+- `onInstall` returning false means the monitor could not start and has undone
+  what it began. It is then not running: `willHandleEvent`, the two
+  notifications and `onUninstall` are not called for it. The install goes on
+  without it.
+- `willHandleEvent` and the notifications reach only a running monitor.
+- `willHandleEvent` can be called from inside a crash handler, for any
+  monitor's event, so it must be async-signal-safe. The header says the same
+  for each callback: why it is called, whether the call can come from inside a
+  crash handler, and what the monitor is expected to do there.
+
 ## Removed API index
 
 The sections above map capabilities. This is the symbol-by-symbol version, for
@@ -350,6 +396,12 @@ Report store, all replaced by the Swift `Store` and the async send:
 Plugins: `KSCrashBasicMonitorPlugin`, `pluginWithAPI:` and `initWithAPI:` become
 the `MonitorPlugin` protocol in `KSCrashMonitorPlugins`, with `CMonitorPlugin(api:)`
 wrapping a C monitor table.
+
+C monitor table, mapped in [C monitor tables](#c-monitor-tables): `kscma_initAPI`,
+the `monitorId`, `monitorFlags`, `setEnabled`, `isEnabled`,
+`addContextualInfoToEvent`, `notifyPostMonitorsEnabled` and
+`notifyPostSystemEnable` slots, and `kscm_addMonitor`, `kscm_removeMonitor`,
+`kscm_enableMonitors` and `kscm_disableAllMonitors`.
 
 Profiler: `TimeProfile.writeReport() -> URL?` becomes
 `writeReport() throws -> Report.ID`.

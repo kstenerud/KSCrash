@@ -733,7 +733,7 @@ static void onUninstall(__unused void *context)
     g_state.isRunning = false;
 }
 
-static void addContextualInfoToEvent(__unused struct KSCrash_MonitorContext *eventContext, __unused void *context) {}
+static void willHandleEvent(__unused struct KSCrash_MonitorContext *eventContext, __unused void *context) {}
 
 static void init(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context)
 {
@@ -748,7 +748,7 @@ KSCrashMonitorAPI *kscm_machexception_getAPI(void)
         .init = init,
         .onInstall = onInstall,
         .onUninstall = onUninstall,
-        .addContextualInfoToEvent = addContextualInfoToEvent,
+        .willHandleEvent = willHandleEvent,
     };
     return &api;
 }

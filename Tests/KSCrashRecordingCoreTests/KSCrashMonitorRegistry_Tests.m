@@ -70,7 +70,7 @@ static bool dummyCannotStart(__unused void *context)
     g_dummyInstallCalls++;
     return false;
 }
-static void dummyAddContextualInfoToEvent(struct KSCrash_MonitorContext *eventContext, __unused void *context)
+static void dummyWillHandleEvent(struct KSCrash_MonitorContext *eventContext, __unused void *context)
 {
     if (eventContext != NULL) {
         strncpy(eventContext->eventID, g_eventID, sizeof(eventContext->eventID));
@@ -116,7 +116,7 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     g_dummyMonitor.flags = KSCrashMonitorFlagAsyncSafe;
     g_dummyMonitor.onInstall = dummyOnInstall;
     g_dummyMonitor.onUninstall = dummyOnUninstall;
-    g_dummyMonitor.addContextualInfoToEvent = dummyAddContextualInfoToEvent;
+    g_dummyMonitor.willHandleEvent = dummyWillHandleEvent;
     g_dummyMonitor.notifyAllMonitorsInstalled = dummyNotifyAllMonitorsInstalled;
     g_dummyMonitor.notifyRunContextReady = dummyNotifyRunContextReady;
     g_dummyRunning = false;
@@ -617,7 +617,7 @@ static void addContextualInfo(KSCrashMonitorAPIList *list, KSCrash_ExceptionHand
     static KSCrash_MonitorContext context;
     memset(&context, 0, sizeof(context));
     context.requirements = requirements;
-    kscmr_addContextualInfoToEvent(list, &context);
+    kscmr_willHandleEvent(list, &context);
     free((void *)g_copiedEventID);
     g_copiedEventID = strdup(context.eventID);
 }
@@ -832,7 +832,7 @@ static const char *const kTooLongMonitorId = "A-monitor-id-that-runs-past-the-si
 
 - (void)testAMonitorWithoutAHookIsSkipped
 {
-    g_dummyMonitor.addContextualInfoToEvent = NULL;
+    g_dummyMonitor.willHandleEvent = NULL;
     KSCrashMonitorAPIList list;
     memset(&list, 0, sizeof(list));
     kscmr_addPluginMonitor(&list, &g_dummyMonitor);
