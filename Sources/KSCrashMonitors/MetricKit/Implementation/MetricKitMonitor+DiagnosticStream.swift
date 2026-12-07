@@ -101,8 +101,8 @@ import os.log
             // also carry the whole range (see MetricKitTimeRange).
             let timestamp = report.timeRange.end
             let timeRange = MetricKitTimeRange(begin: report.timeRange.start, end: report.timeRange.end)
-            // System info comes from the diagnostic, never the skeleton report, which describes
-            // this session. The device ID, the one value every run of the app shares, comes from
+            // System info comes from the diagnostic, never from this process, which is not the
+            // one the diagnostic describes. The device ID, the one value every run of the app shares, comes from
             // this run (see deviceID).
             let systemInfo: (Report) -> SystemInfo = { _ in makeSystemInfo(from: environment) }
 

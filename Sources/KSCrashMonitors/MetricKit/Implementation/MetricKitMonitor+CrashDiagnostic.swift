@@ -53,7 +53,7 @@ struct CrashDiagnosticFields {
 
 /// Builds the report's error from a crash diagnostic. An Objective-C exception reason makes it an
 /// NSException; otherwise the Mach exception, then the signal, decides the type, and
-/// `fallbackType` (the skeleton report's) is used when the diagnostic carries none of them.
+/// `fallbackType` is used when the diagnostic carries none of them.
 func makeCrashError(from fields: CrashDiagnosticFields, fallbackType: CrashErrorType) -> CrashError {
     let machError = fields.exceptionType.map {
         _MachError(code: fields.exceptionCode ?? 0, exception: $0)
@@ -105,7 +105,7 @@ func makeCrashError(from fields: CrashDiagnosticFields, fallbackType: CrashError
         ///   - callStackTree: The diagnostic's call stack tree.
         ///   - timestamp: When the crash happened, as the delivering API reports it.
         ///   - applicationVersion: The crashed app's version, for logging.
-        ///   - systemInfo: Builds the report's system info from the skeleton report.
+        ///   - systemInfo: Builds the report's system info; it receives the report being completed.
         /// - Returns: The stored report's id, or nil when it could not be written.
         @discardableResult
         func processCrash(
@@ -115,21 +115,8 @@ func makeCrashError(from fields: CrashDiagnosticFields, fallbackType: CrashError
             applicationVersion: String,
             systemInfo: (Report) -> SystemInfo
         ) -> Report.ID? {
-            guard let tempURL = writeSkeletonReport() else { return nil }
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-
-            guard let data = try? Data(contentsOf: tempURL),
-                let skeleton = try? JSONDecoder().decode(Report.self, from: data)
-            else {
-                os_log(
-                    .error, log: metricKitLog, "[MONITORS] Failed to read or decode skeleton report at %{public}@",
-                    tempURL.path
-                )
-                return nil
-            }
-
             let callStackData = buildCallStackData(from: callStackTree)
-            let newError = makeCrashError(from: fields, fallbackType: skeleton.crash.error.type)
+            let newError = makeCrashError(from: fields, fallbackType: .unknown(MetricKitMonitor.id))
 
             let newCrash = Report.Crash(
                 diagnosis: nil,
@@ -143,33 +130,16 @@ func makeCrashError(from fields: CrashDiagnosticFields, fallbackType: CrashError
             }
 
             // A crash is the dead run's last moment, so its run sidecars are aligned data:
-            // not finalized, so the store stitches them in on read (see makeMetricKitReportInfo).
-            let reportInfo = makeMetricKitReportInfo(
-                skeleton: skeleton, timestamp: timestamp, runId: crashedRunId, finalized: false)
-            let newReport = Report(
-                binaryImages: callStackData.binaryImages,
-                crash: newCrash,
-                debug: nil,
-                process: nil,
-                report: reportInfo,
-                system: systemInfo(skeleton)
-            )
-
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            guard let newData = try? encoder.encode(newReport) else {
-                os_log(.error, log: metricKitLog, "[MONITORS] Failed to encode MetricKit crash report")
-                return nil
-            }
-
-            guard let reportID = addMetricKitReport(newData) else {
-                os_log(.error, log: metricKitLog, "[MONITORS] Failed to store MetricKit report")
-                return nil
-            }
+            // not finalized, so the store stitches them in on read (see storeMetricKitReport).
+            guard
+                let reportID = storeMetricKitReport(
+                    crash: newCrash, binaryImages: callStackData.binaryImages, timestamp: timestamp,
+                    runId: crashedRunId, finalized: false, systemInfo: systemInfo)
+            else { return nil }
             os_log(
                 .default, log: metricKitLog,
-                "[MONITORS] Added MetricKit report (id=%{public}@, %d bytes, %{public}@ error, app %{public}@, runId=%{public}@)",
-                reportID.description, newData.count, newError.type.rawValue, applicationVersion,
+                "[MONITORS] Added MetricKit report (id=%{public}@, %{public}@ error, app %{public}@, runId=%{public}@)",
+                reportID.description, newError.type.rawValue, applicationVersion,
                 crashedRunId ?? "none")
             return reportID
         }

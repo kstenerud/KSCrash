@@ -110,7 +110,7 @@ import os.log
         ///   - kind: The diagnostic kind, for logging.
         ///   - timestamp: The report's timestamp.
         ///   - applicationVersion: The app's version, for logging.
-        ///   - systemInfo: Builds the report's system info from the skeleton report.
+        ///   - systemInfo: Builds the report's system info; it receives the report being completed.
         /// - Returns: The stored report's id, or nil when it could not be written.
         func storeRunlessProfileReport(
             _ error: CrashError,
@@ -119,82 +119,20 @@ import os.log
             applicationVersion: String,
             systemInfo: (Report) -> SystemInfo
         ) -> Report.ID? {
-            guard let tempURL = writeSkeletonReport() else { return nil }
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-
-            guard let data = try? Data(contentsOf: tempURL),
-                let skeleton = try? JSONDecoder().decode(Report.self, from: data)
-            else {
-                os_log(
-                    .error, log: metricKitLog, "[MONITORS] Failed to read or decode skeleton report at %{public}@",
-                    tempURL.path
-                )
-                return nil
-            }
-
-            let newReport = Report(
-                binaryImages: [],
-                crash: Report.Crash(diagnosis: nil, error: error),
-                debug: nil,
-                process: nil,
-                report: makeMetricKitReportInfo(skeleton: skeleton, timestamp: timestamp, runId: nil, finalized: true),
-                system: systemInfo(skeleton)
-            )
-
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            guard let newData = try? encoder.encode(newReport) else {
-                os_log(.error, log: metricKitLog, "[MONITORS] Failed to encode MetricKit %{public}@ report", kind)
-                return nil
-            }
-
-            guard let reportID = addMetricKitReport(newData) else {
-                os_log(.error, log: metricKitLog, "[MONITORS] Failed to store MetricKit report")
-                return nil
-            }
+            guard
+                let reportID = storeMetricKitReport(
+                    crash: Report.Crash(diagnosis: nil, error: error), binaryImages: [], timestamp: timestamp,
+                    runId: nil, finalized: true, systemInfo: systemInfo)
+            else { return nil }
             os_log(
                 .default, log: metricKitLog,
-                "[MONITORS] Added MetricKit %{public}@ report (id=%{public}@, %d bytes, app %{public}@)",
-                kind, reportID.description, newData.count, applicationVersion)
+                "[MONITORS] Added MetricKit %{public}@ report (id=%{public}@, app %{public}@)",
+                kind, reportID.description, applicationVersion)
             return reportID
         }
 
-        /// Writes a skeleton report to a temp file via the host and returns its URL.
-        /// The caller is responsible for removing the file once it has been post-processed.
-        /// Shared by every diagnostic handler (crash, hang, memory).
-        func writeSkeletonReport() -> URL? {
-            let tempURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("kscrash-metrickit-\(UUID().uuidString).json")
-
-            // Use isFatal=0 for the skeleton so that Lifecycle's addContextualInfoToEvent
-            // doesn't mark the current run as unclean — MetricKit diagnostics describe a
-            // previous run. We set isFatal/isCleanExit on the final report in post-processing.
-            // `.nonFatal` carries exactly those bits (shouldRecordAllThreads/isFatal/isCleanExit/
-            // isRemoteSubject all 0, shouldWriteReport 1); `EventRequirements.init` is internal to
-            // KSCrashMonitorPlugins, so a custom bitfield can't be built from outside that module.
-            let skeletonRequirements = EventRequirements.nonFatal
-
-            // notify()/handle() mutate shared exception-handling state in KSCrashMonitor.c that
-            // is not safe to enter concurrently, and MetricKit promises nothing about which
-            // thread, or how many at once, its deliveries arrive on. Serialize the whole sequence.
-            return skeletonLock.withLock {
-                // withCString's pointer is only valid inside its own closure, so the whole
-                // host.handle call (which reads context.pointee.reportPath from inside
-                // handleWithResult, after configure returns) must run inside it; setting
-                // reportPath from within configure's own (narrower) closure would leave it
-                // dangling by the time the write actually happens.
-                let written = tempURL.path.withCString { cPath in
-                    try? host.handle(requirements: skeletonRequirements) { context in
-                        context.pointee.omitBinaryImages = true
-                        context.pointee.reportPath = cPath
-                    }
-                }
-                return written != nil ? tempURL : nil
-            }
-        }
-
-        /// Builds system info from MetricKit metadata, never from the skeleton report, which
-        /// describes this session. The bundle ID comes from the diagnostic (its JSON before 26, or
+        /// Builds system info from MetricKit metadata, never from this process, which is not
+        /// the one the diagnostic describes. The bundle ID comes from the diagnostic (its JSON before 26, or
         /// this app when it names none). The device ID,
         /// the one value every run of the app shares, comes from this run (see deviceID).
         /// Used by the legacy crash, hang, CPU and disk write paths; the 27 streams build it from the

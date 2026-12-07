@@ -40,9 +40,9 @@ import XCTest
 
         /// One bridge for the whole class, installed with an empty callbacks table the way
         /// `Monitor_Tests` drives the bridge, enough for the tests that drive the bridge alone.
-        /// The end-to-end section below adds this same bridge to a real pipeline to write
-        /// reports through the host. (Constructing a second bridge is fine; only registering
-        /// two with the same id is refused.)
+        /// The end-to-end section below adds this same bridge to a real install's registry.
+        /// (Constructing a second bridge is fine; only registering two with the same id is
+        /// refused.)
         private static let bridge: Monitor<MetricKitMonitor> = {
             let bridge = MetricKitMonitor.plugin(.init())
             var callbacks = KSCrash_ExceptionHandlerCallbacks()
@@ -114,15 +114,12 @@ import XCTest
             XCTAssertTrue(Self.bridge.isInstalled)
         }
 
-        // MARK: - End-to-End Skeleton Pipeline
+        // MARK: - End-to-End Report Storage
         //
         // Everything above drives `Self.bridge` with an empty callbacks table, exercising the
-        // bridge's own lifecycle in isolation. This section instead hooks the SAME bridge (a
-        // second `Monitor<MetricKitMonitor>` would trip the duplicate-id precondition) up to a
-        // real, in-process report-writing pipeline and drives `writeSkeletonReport()` the way
-        // the subscriber does for a diagnostic, proving the ported skeleton path actually
-        // reaches a stored report: writeSkeletonReport -> host.handle -> real pipeline -> a
-        // report the store can read back.
+        // bridge's own lifecycle in isolation. This section instead stores reports through a
+        // real, in-process install the way the subscriber does for a diagnostic, and reads
+        // them back from its store.
 
         /// The process-wide install is shared across every suite in this process (see
         /// .claude/rules/testing.md): whichever suite got there first, the pipeline and a
@@ -158,33 +155,25 @@ import XCTest
             return reports
         }()
 
-        func testWriteSkeletonReportEndToEnd() throws {
-            let reportsDirectory = try XCTUnwrap(
-                Self.pipelineReportsDirectory, "a report-writing pipeline should be available")
-
-            let url = try XCTUnwrap(
-                monitor.writeSkeletonReport(),
-                "writeSkeletonReport should produce a temp report URL once the pipeline is installed")
-            defer { try? FileManager.default.removeItem(at: url) }
-
-            let data = try Data(contentsOf: url)
-            XCTAssertNotNil(
-                try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                "the skeleton report file should contain a JSON object")
-
-            // Mirror what the diagnostic handlers do after post-processing the skeleton (see
-            // MetricKitMonitor+CrashDiagnostic.swift): add the resulting report to the store.
-            // This is what proves the path reaches an actual stored report, not just a temp file.
-            let reportID = try XCTUnwrap(addMetricKitReport(data), "the skeleton report should store")
-
-            var config = KSCrashReportStoreCConfiguration_Default()
-            let cReportsPath = strdup(reportsDirectory.path)
-            config.reportsPath = UnsafePointer(cReportsPath)
-            defer { free(cReportsPath) }
-            let raw = try XCTUnwrap(kscrs_readReport(reportID.description, &config, nil))
-            defer { free(raw) }
-            let stored = try JSONSerialization.jsonObject(with: Data(bytes: raw, count: strlen(raw)))
-            XCTAssertNotNil((stored as? [String: Any])?["report"], "the stored report should parse as JSON")
+        func testStoreMetricKitReportEndToEnd() throws {
+            let deadRun = "5c2b1f0e-7a44-4b0c-9d5e-2f6a8c1e3b77"
+            let report = try storedReport {
+                storeMetricKitReport(
+                    crash: Report.Crash(
+                        diagnosis: nil, error: CrashError(type: .mach, isFatal: true, isCleanExit: false)),
+                    binaryImages: [], timestamp: runlessRange.end, runId: deadRun, finalized: false,
+                    systemInfo: runlessSystemInfo)
+            }
+            XCTAssertEqual(report.report.monitorId, MetricKitMonitor.id)
+            XCTAssertEqual(
+                report.report.runId?.description, deadRun, "the report names the run the diagnostic is about")
+            XCTAssertEqual(report.crash.error.type, .mach)
+            XCTAssertEqual(report.crash.error.isFatal, true)
+            XCTAssertEqual(
+                try XCTUnwrap(report.report.timestamp).timeIntervalSince1970,
+                runlessRange.end.timeIntervalSince1970, accuracy: 0.001)
+            XCTAssertEqual(report.system?.processID, 2191)
+            XCTAssertNil(report.process, "nothing about this process is captured for a diagnostic")
         }
 
         /// Drives `store` through the real pipeline and reads the stored report back.
@@ -218,7 +207,7 @@ import XCTest
             begin: Date(timeIntervalSinceReferenceDate: 815_281_485.484),
             end: Date(timeIntervalSinceReferenceDate: 815_281_599.725))
 
-        private func runlessSystemInfo(_ skeleton: Report) -> SystemInfo {
+        private func runlessSystemInfo(_ report: Report) -> SystemInfo {
             SystemInfo(
                 cfBundleIdentifier: "com.example.app", deviceAppHash: "abc", processID: 2191)
         }

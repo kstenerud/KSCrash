@@ -190,6 +190,26 @@ case: a run that exited normally or by SIGTERM while a hang was in progress is
 `runID`, `previousRunID`, and `sessionID` remain, now typed
 (`RunSummary.ID`).
 
+Code that has something to report now and then, and detects nothing, no longer
+needs a monitor or `reportUserException`:
+`KSCrash.shared.report(_:id:capturing:complete:)` builds a report, hands it to
+a closure as the typed model, and stores the result. See
+[Writing a report from your own code](Whats-New-in-KSCrash-3.0#writing-a-report-from-your-own-code).
+
+## Profiler
+
+The profiler is no longer a monitor. It writes its report through
+`KSCrash.shared.report`, so KSCrash has to be installed when `writeReport()` is
+called. `TimeProfile.writeReport()` returned `URL?`; it now throws a
+`ProfileReportError` when no report was written and returns the stored report's
+`Report.ID`:
+
+```swift
+if let profile = profiler.endProfile(id: profileID) {
+    let reportID = try profile.writeReport()
+}
+```
+
 ## Crash-time callbacks
 
 The three callbacks move off the configuration's top level into
@@ -330,6 +350,9 @@ Report store, all replaced by the Swift `Store` and the async send:
 Plugins: `KSCrashBasicMonitorPlugin`, `pluginWithAPI:` and `initWithAPI:` become
 the `MonitorPlugin` protocol in `KSCrashMonitorPlugins`, with `CMonitorPlugin(api:)`
 wrapping a C monitor table.
+
+Profiler: `TimeProfile.writeReport() -> URL?` becomes
+`writeReport() throws -> Report.ID`.
 
 Whole products, covered above rather than symbol by symbol: `Installations`
 (the `KSCrashInstallation` classes), `Filters` (every `KSCrashReportFilter*`,

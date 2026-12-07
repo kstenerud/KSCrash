@@ -27,6 +27,7 @@
 
 #include <stdbool.h>
 
+#include "KSCrashC.h"
 #include "KSCrashMonitorAPI.h"
 #include "KSCrashNamespace.h"
 
@@ -56,6 +57,29 @@ extern "C" {
  */
 void kscm_reportUserException(const char *name, const char *reason, const char *language, const char *lineOfCode,
                               const char *stackTrace, bool logAllThreads, bool terminateProgram);
+
+/** Write a report about this process that the caller completes.
+ *
+ * Raises a non-fatal event that suspends nothing and records no threads. The report carries
+ * the caller's id and error type and no section of this monitor's own. The completion runs
+ * inside the event's handler pass; the pipeline then stores, announces and finalizes the
+ * report.
+ *
+ * @param writerID Who is writing the report (`report.monitor_id`).
+ *
+ * @param errorType The report's error type (`crash.error.type`).
+ *
+ * @param omitting Parts of the snapshot that are not captured.
+ *
+ * @param complete Finishes the report.
+ *
+ * @param context Handed to `complete` unchanged.
+ *
+ * @return The outcome (see KSCrashReportOutcome).
+ */
+KSCrashReportOutcome kscm_user_reportSnapshot(const char *writerID, const char *errorType,
+                                              KSCrashReportOmission omitting, KSCrashReportCompletion complete,
+                                              void *context);
 
 /** Access the Monitor API.
  */

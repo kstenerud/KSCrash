@@ -121,7 +121,7 @@ import os.log
         ///   - totalSampledTime: How long MetricKit says it sampled the app.
         ///   - timeRange: The period MetricKit gives for the diagnostic.
         ///   - applicationVersion: The app's version, for logging.
-        ///   - systemInfo: Builds the report's system info from the skeleton report.
+        ///   - systemInfo: Builds the report's system info; it receives the report being completed.
         /// - Returns: The stored report's id, or nil when it could not be written.
         @discardableResult
         func processCPUException(

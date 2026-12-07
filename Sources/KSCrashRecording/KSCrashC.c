@@ -65,6 +65,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,6 +115,11 @@ static const size_t g_monitorMappingCount = sizeof(g_monitorMappings) / sizeof(g
 
 /** True if KSCrash has been installed. */
 static atomic_bool g_installed = false;
+/** Whether the report call takes reports. It opens once the store and the pipeline are ready,
+ *  before any monitor starts, so a monitor that reports from its own start-up (a MetricKit
+ *  diagnostic delivered while the install goes on) is not refused. A reporter-only install never
+ *  opens it: its store publishes only corpse captures. */
+static atomic_bool g_acceptsReports = false;
 
 /** Why the install failed, or KSCrashInstallErrorNone while none has. A failed install is final:
  *  what fails one is the configuration or the device, and neither changes by asking again, so a
@@ -320,6 +326,89 @@ static void printPreviousLog(const char *filePath)
 #pragma mark - Callbacks -
 // ============================================================================
 
+/** A destination that passes bytes on to another one, and refuses the write that would make the
+ * report larger than the store reads back (KSCRS_MAX_REPORT_SIZE). A report the store cannot read
+ * is never delivered, so a completed report over the limit is not stored at all.
+ */
+typedef struct {
+    KSCrashReportDestination inner;
+    size_t written;
+} CappedDestination;
+
+static bool cappedOpen(void *context)
+{
+    CappedDestination *capped = context;
+    return capped->inner.open(capped->inner.context);
+}
+
+static bool cappedWrite(const char *data, int length, void *context)
+{
+    CappedDestination *capped = context;
+    // `written` never passes the limit, so the subtraction cannot wrap.
+    if (length < 0 || (size_t)length > KSCRS_MAX_REPORT_SIZE - capped->written) {
+        KSLOG_ERROR("A completed report is larger than the store reads back (%zu bytes); not storing it",
+                    (size_t)KSCRS_MAX_REPORT_SIZE);
+        return false;
+    }
+    capped->written += (size_t)length;
+    return capped->inner.write(data, length, capped->inner.context);
+}
+
+static bool cappedFlush(void *context)
+{
+    CappedDestination *capped = context;
+    return capped->inner.flush(capped->inner.context);
+}
+
+static void cappedClose(void *context)
+{
+    CappedDestination *capped = context;
+    capped->inner.close(capped->inner.context);
+}
+
+/** Wraps a destination so that a report written to it stays within the store's readable size.
+ *
+ * @param capped Storage for the wrapper, which outlives the returned destination.
+ *
+ * @param inner The destination the bytes go to.
+ *
+ * @return The wrapping destination.
+ */
+static KSCrashReportDestination cappedDestination(CappedDestination *capped, KSCrashReportDestination inner)
+{
+    *capped = (CappedDestination) { .inner = inner, .written = 0 };
+    return (KSCrashReportDestination) {
+        .open = cappedOpen, .write = cappedWrite, .flush = cappedFlush, .close = cappedClose, .context = capped
+    };
+}
+
+/** Hands the report built in the event's memory to the event's completion, which writes the
+ * finished report to the event's file.
+ *
+ * @param monitorContext The event, whose report is in its memory.
+ *
+ * @return true when the finished report is in the file. A file left part written is removed.
+ */
+static bool completeReportInMemory(KSCrash_MonitorContext *monitorContext)
+{
+    const KSCrashReportMemory *built = &monitorContext->reportMemory;
+    KSCrashReportFile *file = &monitorContext->reportFile;
+    CappedDestination capped;
+    KSCrashReportDestination fileDestination = cappedDestination(&capped, kscrd_fileDestination(file));
+    // The completion opens the file once it has a report to put in it, so a completion that
+    // gives up leaves no file behind.
+    const bool isComplete = !built->failed && built->length > 0 &&
+                            monitorContext->completeReport(built->bytes, built->length, &fileDestination,
+                                                           monitorContext->completeReportContext) &&
+                            file->created && fileDestination.flush(fileDestination.context);
+    fileDestination.close(fileDestination.context);
+    if (!isComplete && file->created) {
+        ksfu_removeFile(file->path, false, NULL);
+        file->created = false;
+    }
+    return isComplete;
+}
+
 /** Called when a crash occurs.
  *
  * This function gets passed as a callback to a crash handler.
@@ -358,24 +447,47 @@ static void onExceptionEvent(struct KSCrash_MonitorContext *monitorContext, KSCr
         filename = filename != NULL ? filename + 1 : interruptedPath;
         kscrs_parseReportFilename(filename, recrashReportID);
         kscrashreport_writeRecrashReport(monitorContext, interruptedPath, recrashReportID);
-    } else if (monitorContext->reportPath) {
-        const KSCrashReportWriteStatus status =
-            kscrashreport_writeStandardReport(monitorContext, monitorContext->reportPath);
-        // No store ID for a caller-supplied path, but report the write in the result so a
-        // caller can tell it happened; a report that was never created, or an event rerouted
-        // away from this branch (recrash, vetoed write), leaves the result empty.
-        if (result && status == KSCrashReportWriteStatusOK) {
-            strlcpy(result->path, monitorContext->reportPath, sizeof(result->path));
-        }
     } else {
-        // The event id minted with the context is the report's identity.
-        char crashReportFilePath[KSFU_MAX_PATH_LENGTH];
-        kscrs_getNextCrashReport(monitorContext->eventID, crashReportFilePath, &g_reportStoreConfig);
-        strlcpy(monitorContext->writtenReportPath, crashReportFilePath, sizeof(monitorContext->writtenReportPath));
-        if (kscrashreport_writeStandardReport(monitorContext, crashReportFilePath) != KSCrashReportWriteStatusOK) {
-            // Nothing exists under the minted ID, so there is no report to hand back or announce.
+        // Memory grows on the heap and a completion is arbitrary code, so an event that needs
+        // async safety and asks for them gets no report rather than either in a crash handler.
+        if (monitorContext->completeReport != NULL && kscexc_requiresAsyncSafety(monitorContext->requirements)) {
             return;
         }
+
+        // A file with no path of its own gets its place in the store, under the event id
+        // minted with the context, which is the report's identity.
+        KSCrashReportFile *file = &monitorContext->reportFile;
+        const bool isInStore = file->path == NULL;
+        if (isInStore) {
+            char storePath[KSFU_MAX_PATH_LENGTH];
+            kscrs_getNextCrashReport(monitorContext->eventID, storePath, &g_reportStoreConfig);
+            strlcpy(monitorContext->writtenReportPath, storePath, sizeof(monitorContext->writtenReportPath));
+            file->path = monitorContext->writtenReportPath;
+        }
+
+        bool written = kscrashreport_writeStandardReportTo(monitorContext, &monitorContext->reportDestination) ==
+                       KSCrashReportWriteStatusOK;
+        if (written && monitorContext->completeReport != NULL) {
+            written = completeReportInMemory(monitorContext);
+        }
+        if (monitorContext->reportMemory.bytes != NULL) {
+            // Only a report built in memory gets here, which no crash handler asks for.
+            free(monitorContext->reportMemory.bytes);
+            monitorContext->reportMemory = (KSCrashReportMemory) { 0 };
+        }
+        if (!written || !file->created) {
+            // No file exists, so there is no report to hand back or announce.
+            return;
+        }
+        if (!isInStore) {
+            // No store ID for a file outside the store, but report the write in the result so
+            // a caller can tell it happened.
+            if (result) {
+                strlcpy(result->path, file->path, sizeof(result->path));
+            }
+            return;
+        }
+        const char *crashReportFilePath = file->path;
         bool published = true;
         if (g_publishedReportsPath != NULL) {
             // Extension mode: the store wrote into its staging directory, out of sight of the
@@ -412,18 +524,25 @@ static void onFinalizeReport(__unused struct KSCrash_MonitorContext *monitorCont
     kscrs_finalizeReport(result->path, result->reportId);
 }
 
+static bool isBuiltInMonitorTableID(const char *monitorID);
+
 bool kscrash_isBuiltInMonitorID(const char *monitorID)
 {
     if (monitorID == NULL) {
         return false;
     }
-    // Not a monitor in the table, but the writer routes this id into the typed profile
-    // section, and the profiler registers its own bridge outside the plugin list. The
+    // Not a monitor in the table: the profiler writes its reports under this id, and a
+    // plugin registered under it would be asked for a section in every one of them. The
     // corpse id is not reserved: the corpse monitor is a plugin the app registers itself,
     // and the registry refuses a second monitor under any id.
     if (strncmp(monitorID, KSCrashExcType_Profile, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
         return true;
     }
+    return isBuiltInMonitorTableID(monitorID);
+}
+
+static bool isBuiltInMonitorTableID(const char *monitorID)
+{
     for (size_t i = 0; i < g_monitorMappingCount; i++) {
         KSCrashMonitorAPI *api = g_monitorMappings[i].getAPI();
         if (api == NULL || api->monitorId == NULL) {
@@ -842,7 +961,9 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     //                              (e.g. Termination injects a report, Memory checks for OOM).
     // The required monitors are always in the set, so a false here is a
     // registry failure, never an empty selection.
+    atomic_store(&g_acceptsReports, true);
     if (kscm_enableMonitors() == false) {
+        atomic_store(&g_acceptsReports, false);
         KSLOG_ERROR("The crash monitors could not be enabled");
         return KSCrashInstallErrorCouldNotInitializeCrashState;
     }
@@ -952,6 +1073,70 @@ void kscrash_reportUserException(const char *name, const char *reason, const cha
     KS_THWART_TAIL_CALL_OPTIMISATION
 }
 
+/** Whether a report its caller completes can be written for these arguments.
+ *
+ * @param writerID Who is writing the report.
+ *
+ * @param errorType The report's error type.
+ *
+ * @param complete The caller's completion.
+ *
+ * @return false when the id or the type is empty, the id is a built-in monitor's, or there is
+ *         no completion.
+ */
+static bool isCompletedReportValid(const char *writerID, const char *errorType, KSCrashReportCompletion complete)
+{
+    // A built-in monitor's id says that monitor detected the event, so no writer may carry one.
+    return writerID != NULL && writerID[0] != '\0' && errorType != NULL && errorType[0] != '\0' && complete != NULL &&
+           !isBuiltInMonitorTableID(writerID);
+}
+
+KSCrashReportOutcome kscrash_reportSnapshot(const char *writerID, const char *errorType, KSCrashReportOmission omitting,
+                                            KSCrashReportCompletion complete, void *context)
+{
+    if (!atomic_load(&g_acceptsReports)) {
+        return KSCrashReportOutcomeNotInstalled;
+    }
+    if (!isCompletedReportValid(writerID, errorType, complete)) {
+        return KSCrashReportOutcomeInvalidArgument;
+    }
+    return kscm_user_reportSnapshot(writerID, errorType, omitting, complete, context);
+}
+
+KSCrashReportOutcome kscrash_reportIdentity(const char *writerID, const char *errorType,
+                                            KSCrashReportCompletion complete, void *context)
+{
+    // A reporter-only install never takes one: its store writes into a staging folder that only
+    // a corpse capture is published out of, so the report would be swept, unseen.
+    if (!atomic_load(&g_acceptsReports)) {
+        return KSCrashReportOutcomeNotInstalled;
+    }
+    if (!isCompletedReportValid(writerID, errorType, complete)) {
+        return KSCrashReportOutcomeInvalidArgument;
+    }
+
+    // Nothing of this process is captured, so no event is raised: the report is built,
+    // completed, and added to the store.
+    char reportID[KSID_SIZE];
+    ksid_generate(reportID);
+    KSCrashReportMemory built = { 0 };
+    KSCrashReportDestination builtDestination = kscrd_memoryDestination(&built);
+    const bool isBuilt = kscrashreport_writeIdentityReportTo(reportID, writerID, errorType, &builtDestination) ==
+                             KSCrashReportWriteStatusOK &&
+                         !built.failed && built.length > 0;
+
+    KSCrashReportMemory completed = { 0 };
+    CappedDestination capped;
+    KSCrashReportDestination completedDestination = cappedDestination(&capped, kscrd_memoryDestination(&completed));
+    char storedID[KSID_SIZE];
+    const bool stored = isBuilt && complete(built.bytes, built.length, &completedDestination, context) &&
+                        !completed.failed && completed.length > 0 && completed.length <= INT_MAX &&
+                        kscrs_addUserReport(completed.bytes, (int)completed.length, &g_reportStoreConfig, storedID);
+    free(built.bytes);
+    free(completed.bytes);
+    return stored ? KSCrashReportOutcomeStored : KSCrashReportOutcomeNotStored;
+}
+
 bool kscrash_addUserReport(const char *report, int reportLength, char *reportIDOut)
 {
     return kscrs_addUserReport(report, reportLength, &g_reportStoreConfig, reportIDOut);
@@ -1015,6 +1200,7 @@ KSCrashInstallErrorCode
 kscrash_testcode_exchangeInstallState(bool installed, KSCrashInstallErrorCode failure, bool *wasInstalled)
 {
     *wasInstalled = atomic_exchange(&g_installed, installed);
+    atomic_store(&g_acceptsReports, installed);
     KSCrashInstallErrorCode previous = g_installFailure;
     g_installFailure = failure;
     return previous;

@@ -68,6 +68,11 @@ var didWriteWitness: String? {
 /// shared reporter, so install must not hold its lock across them.
 nonisolated(unsafe) var enableTimeConfigurationWitness: InstallConfiguration??
 
+/// What the report call answered when the plugin tried it from its run-context callback, part
+/// way through the install (nil until that callback runs). The writer gives up, so nothing is
+/// stored either way: the outcome only says whether the call was taken.
+nonisolated(unsafe) var installTimeReportOutcome: KSCrashReportOutcome?
+
 enum TestInstall {
     /// A plugin over a minimal C monitor table, to prove registration round-trips.
     final class Plugin: MonitorPlugin, @unchecked Sendable {
@@ -90,7 +95,15 @@ enum TestInstall {
             }
             api.pointee.isEnabled = { _ in true }
             api.pointee.addContextualInfoToEvent = { _, _ in }
-            api.pointee.notifyPostSystemEnable = { _ in }
+            api.pointee.notifyPostSystemEnable = { _ in
+                installTimeReportOutcome = kscrash_reportIdentity(
+                    "com.kscrash.tests.install-time", "test", { _, _, _, _ in false }, nil)
+            }
+            // Writes a marker, so a test can see whether the system asked this monitor for its
+            // section.
+            api.pointee.writeInReportSection = { _, writer, _ in
+                writer?.pointee.addBooleanElement(writer, "written", true)
+            }
         }
     }
 
