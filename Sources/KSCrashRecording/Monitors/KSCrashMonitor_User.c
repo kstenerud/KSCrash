@@ -46,6 +46,22 @@ static atomic_bool g_isEnabled = false;
 
 static KSCrash_ExceptionHandlerCallbacks g_callbacks;
 
+/** How a terminating report ends the process. Only a test puts anything else here. */
+static void (*g_exit)(int code, bool requiresAsyncSafety) = kscm_exit;
+
+/** Replaces how a terminating user report ends the process, so a test can see how the report
+ *  would have exited and keep running.
+ *
+ * @param exitFunction Called where the report would have ended the process, with the exit code
+ *                     and whether the report needs the async-safe `_exit`. NULL puts the real
+ *                     exit back.
+ */
+__attribute__((unused))  // For tests. Declared as extern in TestCase
+void kscm_user_testcode_setExitFunction(void (*exitFunction)(int code, bool requiresAsyncSafety))
+{
+    g_exit = exitFunction != NULL ? exitFunction : kscm_exit;
+}
+
 void kscm_reportUserException(const char *name, const char *reason, const char *language, const char *lineOfCode,
                               const char *stackTrace, bool logAllThreads,
                               bool terminateProgram) KS_KEEP_FUNCTION_IN_STACKTRACE
@@ -62,6 +78,11 @@ void kscm_reportUserException(const char *name, const char *reason, const char *
                                                               .isCleanExit = false,
                                                               .shouldRecordAllThreads = logAllThreads,
                                                               .shouldWriteReport = true });
+    // Read now: handling the event frees a heap context, so nothing below the handle call may
+    // read ctx. Only the event's own async safety decides the exit. The other reason for it,
+    // threads suspended to record them all, is over by then: the handler resumes them before it
+    // returns.
+    const bool exitRequiresAsyncSafety = ctx->requirements.asyncSafety;
     if (ctx->requirements.shouldExitImmediately) {
         goto exit_immediately;
     }
@@ -89,7 +110,7 @@ void kscm_reportUserException(const char *name, const char *reason, const char *
 
 exit_immediately:
     if (terminateProgram) {
-        kscm_exit(1, kscexc_requiresAsyncSafety(ctx->requirements));
+        g_exit(1, exitRequiresAsyncSafety);
     }
 
     KS_THWART_TAIL_CALL_OPTIMISATION

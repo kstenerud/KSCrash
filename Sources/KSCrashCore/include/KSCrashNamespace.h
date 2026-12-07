@@ -172,6 +172,7 @@
 #define kscm_testcode_restoreState KSCRASH_NS(kscm_testcode_restoreState)
 #define kscm_testcode_saveState KSCRASH_NS(kscm_testcode_saveState)
 #define kscm_user_getAPI KSCRASH_NS(kscm_user_getAPI)
+#define kscm_user_testcode_setExitFunction KSCRASH_NS(kscm_user_testcode_setExitFunction)
 #define kscm_userinfo_createStitchedReport KSCRASH_NS(kscm_userinfo_createStitchedReport)
 #define kscm_userinfo_getAPI KSCRASH_NS(kscm_userinfo_getAPI)
 #define kscm_watchdog_createStitchedReport KSCRASH_NS(kscm_watchdog_createStitchedReport)
