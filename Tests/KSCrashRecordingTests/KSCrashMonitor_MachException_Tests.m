@@ -154,7 +154,7 @@ typedef struct {
     [super setUp];
     // Installing would replace a debugger's exception ports, and a monitor another suite installed is
     // not this suite's to take down.
-    if (ksdebug_isBeingTraced() || kscm_isMonitorRunning("MachException")) {
+    if (ksdebug_isBeingTraced() || kscm_isMonitorRunning(KSCrashMonitorID_MachException)) {
         return;
     }
     installMonitor();

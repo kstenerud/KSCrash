@@ -78,10 +78,10 @@ typedef enum {
 typedef struct {
     /** The other fields are only to be read while this is live. */
     _Atomic(uint8_t) state;
+    /** The system's copy of the monitor's table, its flags included. Its `monitorId` points at
+     *  the array below. */
     KSCrashMonitorAPI api;
-    /** Empty when the monitor reported no id. */
     char monitorId[KSCRASH_MONITOR_ID_MAX_LENGTH];
-    KSCrashMonitorFlag flags;
     KSCrashMonitorKind kind;
     /** Whether the monitor is running: its onInstall returned true and it has not been
      *  uninstalled since. The system holds this for every monitor, and no monitor is asked. */

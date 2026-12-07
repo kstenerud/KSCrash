@@ -68,9 +68,6 @@ public final class SidecarMetadataMonitorPlugin: MonitorPlugin, @unchecked Senda
         self.stitch = stitch
         api = .allocate(capacity: 1)
         api.initialize(to: KSCrashMonitorAPI())
-        // Fill every slot with the core's defaults first; the core calls
-        // slots without NULL checks.
-        kscma_initAPI(api)
         api.pointee.`init` = { callbacks, context in
             guard let callbacks, let context else { return }
             // Copy the one provider used; the callbacks struct is the core's.
@@ -78,12 +75,10 @@ public final class SidecarMetadataMonitorPlugin: MonitorPlugin, @unchecked Senda
                 $0.sidecarPathProvider = callbacks.pointee.getRunSidecarPath
             }
         }
-        api.pointee.monitorId = { context in
-            context.map { SidecarMetadataMonitorPlugin.from($0).monitorID }
-        }
+        api.pointee.monitorId = self.monitorID
         // Plugins never count toward the registry's any-monitor-active
         // gate: install success must not hinge on a plugin starting.
-        api.pointee.monitorFlags = { _ in .plugin }
+        api.pointee.flags = .plugin
         api.pointee.onInstall = { context in
             context.map { SidecarMetadataMonitorPlugin.from($0).install() } ?? false
         }

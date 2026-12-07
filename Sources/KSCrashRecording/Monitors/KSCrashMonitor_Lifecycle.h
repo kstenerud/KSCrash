@@ -219,6 +219,9 @@ bool kslifecycle_copyLastSessionIDForRunID(const char *runID, char *buf, size_t 
  */
 void kslifecycle_noteHangChange(bool hangActive);
 
+/** The monitor's id. */
+#define KSCrashMonitorID_Lifecycle "Lifecycle"
+
 /** Access the Lifecycle Monitor API.
  */
 KSCrashMonitorAPI *kscm_lifecycle_getAPI(void);

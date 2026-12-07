@@ -152,29 +152,21 @@ static bool addMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorA
         return false;
     }
 
-    // The registry calls these unconditionally, and kscma_initAPI fills them
-    // with no-ops, so a NULL is a table that skipped it. The list lives in
-    // KSCRASH_MONITOR_REQUIRED_CALLBACKS, shared with the Swift install's
-    // validation, which is what enforces it in release.
-    assert(kscma_hasRequiredCallbacks(api));
-
-    // Asked once, here, and never again: what the system knows about a monitor is fixed when it
+    // Read once, here, and never again: what the system knows about a monitor is fixed when it
     // is added. The id is the monitor's identity: it routes report sections, sidecar directories
     // and stitch callbacks, and every call after this one names the monitor by it. So a monitor
-    // without a real id cannot be added, and neither can one whose id another monitor holds.
-    const char *reportedId = api->monitorId(api->context);
-    if (reportedId == NULL || reportedId[0] == '\0' ||
-        strncmp(reportedId, KSCRASH_MONITOR_ID_UNSET, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
+    // without an id cannot be added, and neither can one whose id another monitor holds.
+    const char *reportedId = api->monitorId;
+    if (reportedId == NULL || reportedId[0] == '\0') {
         KSLOG_ERROR("A monitor without an id cannot be added.");
         return false;
     }
-    if (strnlen(reportedId, KSCRASH_MONITOR_ID_MAX_LENGTH) >= KSCRASH_MONITOR_ID_MAX_LENGTH) {
+    if (!kscma_hasUsableId(api)) {
         // Lookups compare whole ids, so an id the entry cannot hold whole would never be found.
         KSLOG_ERROR("Monitor id \"%s\" is %d bytes or longer. Skipping addition.", reportedId,
                     KSCRASH_MONITOR_ID_MAX_LENGTH);
         return false;
     }
-    const KSCrashMonitorFlag flags = api->monitorFlags(api->context);
 
     if (atomic_load(&monitorList->isFixed)) {
         refuseFixed("the addition of a monitor");
@@ -206,7 +198,9 @@ static bool addMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorA
     entry->api = *api;
     memset(entry->monitorId, 0, sizeof(entry->monitorId));
     strlcpy(entry->monitorId, reportedId, sizeof(entry->monitorId));
-    entry->flags = flags;
+    // The copy names itself by the entry's own storage, so nothing in the entry points into the
+    // monitor's memory except its context.
+    entry->api.monitorId = entry->monitorId;
     entry->kind = kind;
     atomic_store(&entry->isRunning, false);
     atomic_store_explicit(&entry->state, KSCrashMonitorEntryLive, memory_order_release);
@@ -290,6 +284,9 @@ size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashS
         if (entry != NULL && entry->api.createStitchedReport != NULL) {
             buffer[count].api = entry->api;
             memcpy(buffer[count].monitorId, entry->monitorId, sizeof(buffer[count].monitorId));
+            // The id is the array just copied. The table's pointer would be into the registry,
+            // and the caller sorts and copies these, so a pointer to the array could not follow.
+            buffer[count].api.monitorId = NULL;
             count++;
         }
     }
@@ -328,11 +325,11 @@ bool kscmr_installMonitors(KSCrashMonitorAPIList *monitorList)
         if (entry == NULL) {
             continue;
         }
-        if (!(isDebuggerUnsafe && (entry->flags & KSCrashMonitorFlagDebuggerUnsafe))) {
+        if (!(isDebuggerUnsafe && (entry->api.flags & KSCrashMonitorFlagDebuggerUnsafe))) {
             install(entry);
         }
         const bool running = isRunning(entry);
-        if (!(entry->flags & KSCrashMonitorFlagPlugin)) {
+        if (!(entry->api.flags & KSCrashMonitorFlagPlugin)) {
             hasCountedMonitor = true;
             anyMonitorActive |= running;
         }
@@ -355,7 +352,7 @@ void kscmr_installMonitor(KSCrashMonitorAPIList *monitorList, const char *monito
     if (entry == NULL) {
         return;
     }
-    if ((entry->flags & KSCrashMonitorFlagDebuggerUnsafe) && ksdebug_isBeingTraced()) {
+    if ((entry->api.flags & KSCrashMonitorFlagDebuggerUnsafe) && ksdebug_isBeingTraced()) {
         return;
     }
     install(entry);
@@ -407,7 +404,8 @@ void kscmr_uninstallAsyncSafeMonitors(KSCrashMonitorAPIList *monitorList)
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
         // Plugins are never called from inside a crash handler.
-        if (entry != NULL && entry->kind == KSCrashMonitorKindBuiltIn && (entry->flags & KSCrashMonitorFlagAsyncSafe)) {
+        if (entry != NULL && entry->kind == KSCrashMonitorKindBuiltIn &&
+            (entry->api.flags & KSCrashMonitorFlagAsyncSafe)) {
             // Told whether or not it counts as running. A crash on another thread can land
             // while one of these is part way through its onInstall, with its handler already
             // in place and the system not yet counting it; that handler has to stand down too.
