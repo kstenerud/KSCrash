@@ -40,9 +40,10 @@ public enum ReportError: Error, Equatable {
     /// The capture produced no report the model could read.
     case notCaptured
 
-    /// The completed report no longer carries the id it was given.
+    /// The completed report no longer carries the id or the writer's id it was given.
     case identityChanged
 
-    /// The completed report could not be encoded or stored.
+    /// The completed report could not be encoded or stored, or is larger than the store reads
+    /// back.
     case notStored
 }

@@ -1450,6 +1450,18 @@ static void writeBinaryImages(const KSCrashReportWriter *const writer, const cha
     writer->endContainer(writer);
 }
 
+/** The id a report carries as its monitor id: its writer's, for a report written through the
+ * report call, otherwise the id of the monitor that raised the event.
+ *
+ * @param crash The event.
+ *
+ * @return The id.
+ */
+static inline const char *reportMonitorId(const KSCrash_MonitorContext *const crash)
+{
+    return crash->reportWriterId != NULL ? crash->reportWriterId : crash->monitorId;
+}
+
 static inline bool isCrashOfMonitorType(const KSCrash_MonitorContext *const crash, const KSCrashMonitorAPI *monitorAPI)
 {
     return ksstring_safeStrcmp(crash->monitorId, monitorAPI->monitorId(monitorAPI->context)) == 0;
@@ -1520,7 +1532,13 @@ static void writeError(const KSCrashReportWriter *const writer, const char *cons
             writer->endContainer(writer);
         }
 
-        if (isCrashOfMonitorType(crash, kscm_watchdog_getAPI())) {
+        if (crash->reportWriterId != NULL) {
+            // Written through the report call: its writer completes the report and no monitor
+            // raised it, so it gets its type and no monitor's section.
+            writer->addStringElement(
+                writer, KSCrashField_Type,
+                crash->errorTypeOverride != NULL ? crash->errorTypeOverride : crash->reportWriterId);
+        } else if (isCrashOfMonitorType(crash, kscm_watchdog_getAPI())) {
             // Hang details (timestamps, roles, transition states) come from
             // the run sidecar stitch. The type may be changed to "hang" by
             // the stitch if the hang recovers.
@@ -1744,7 +1762,7 @@ void kscrashreport_writeRecrashReport(const KSCrash_MonitorContext *const monito
             KSLOG_ERROR("Could not remove %s: %s", tempPath, strerror(errno));
         }
         writeReportInfo(writer, KSCrashField_Report, KSCrashReportType_Minimal, reportID, monitorContext->processName,
-                        monitorContext->monitorId);
+                        reportMonitorId(monitorContext));
         destination.flush(destination.context);
 
         writer->beginObject(writer, KSCrashField_Crash);
@@ -1892,7 +1910,7 @@ static void writeStandardReport(KSCrash_MonitorContext *const monitorContext,
     writer->beginObject(writer, KSCrashField_Report);
     {
         writeReportInfo(writer, KSCrashField_Report, KSCrashReportType_Standard, monitorContext->eventID,
-                        monitorContext->processName, monitorContext->monitorId);
+                        monitorContext->processName, reportMonitorId(monitorContext));
         destination->flush(destination->context);
 
         // Only collect referenced image addresses when compact mode needs them.

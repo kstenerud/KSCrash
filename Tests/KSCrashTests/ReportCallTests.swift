@@ -124,6 +124,54 @@ final class ReportCallTests: XCTestCase {
         XCTAssertNil(try stored(other).crash.error.reason, "the other report was not replaced")
     }
 
+    func test_aReportWhoseWriterIDTheWriterReplacedIsNotStored() throws {
+        for capture in [ReportCapture.identity, .snapshot()] {
+            let before = try reportIDs()
+            XCTAssertThrowsError(
+                try KSCrash.shared.report(kind, id: .tests, capturing: capture) { report in
+                    report.report.monitorId = "System"
+                }
+            ) {
+                XCTAssertEqual($0 as? ReportError, .identityChanged, "\(capture)")
+            }
+            XCTAssertEqual(try reportIDs(), before, "\(capture)")
+        }
+    }
+
+    func test_aReportLargerThanTheStoreReadsBackIsNotStored() throws {
+        // The store reads back at most 20,000,000 bytes of a report.
+        let reason = String(repeating: "x", count: 20_000_001)
+        for capture in [ReportCapture.identity, .snapshot()] {
+            let before = try reportIDs()
+            XCTAssertThrowsError(
+                try KSCrash.shared.report(kind, id: .tests, capturing: capture) { report in
+                    report.crash.error.reason = reason
+                }
+            ) {
+                XCTAssertEqual($0 as? ReportError, .notStored, "\(capture)")
+            }
+            XCTAssertEqual(try reportIDs(), before, "\(capture)")
+        }
+    }
+
+    func test_aSnapshotUnderAMonitorsIDGetsNoSectionFromThatMonitor() throws {
+        // The shared install registers a monitor under this id that writes a section for its
+        // own events.
+        let monitorID = "KSCrashTestsPlugin"
+        let id = try KSCrash.shared.report(kind, id: ReportWriterID(monitorID)) { _ in }
+        let report = try stored(id)
+        XCTAssertEqual(report.report.monitorId, monitorID)
+        XCTAssertEqual(report.crash.error.type, kind)
+        XCTAssertNil(report.crash.error.monitorData, "the monitor raised no event, so it writes no section")
+    }
+
+    func test_aMonitorCanReportWhileTheInstallIsStillGoing() {
+        // The shared install's plugin tries the call from its run-context callback.
+        XCTAssertEqual(
+            installTimeReportOutcome, KSCrashReportOutcomeNotStored,
+            "the call is taken during the install; nothing is stored only because the writer gives up")
+    }
+
     func test_aSnapshotIsStitchedWhenItIsWritten() throws {
         let id = try KSCrash.shared.report(kind, id: .tests) { _ in }
         let report = try stored(id)

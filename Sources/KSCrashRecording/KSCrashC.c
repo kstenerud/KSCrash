@@ -115,6 +115,11 @@ static const size_t g_monitorMappingCount = sizeof(g_monitorMappings) / sizeof(g
 
 /** True if KSCrash has been installed. */
 static atomic_bool g_installed = false;
+/** Whether the report call takes reports. It opens once the store and the pipeline are ready,
+ *  before any monitor starts, so a monitor that reports from its own start-up (a MetricKit
+ *  diagnostic delivered while the install goes on) is not refused. A reporter-only install never
+ *  opens it: its store publishes only corpse captures. */
+static atomic_bool g_acceptsReports = false;
 
 /** Why the install failed, or KSCrashInstallErrorNone while none has. A failed install is final:
  *  what fails one is the configuration or the device, and neither changes by asking again, so a
@@ -321,6 +326,62 @@ static void printPreviousLog(const char *filePath)
 #pragma mark - Callbacks -
 // ============================================================================
 
+/** A destination that passes bytes on to another one, and refuses the write that would make the
+ * report larger than the store reads back (KSCRS_MAX_REPORT_SIZE). A report the store cannot read
+ * is never delivered, so a completed report over the limit is not stored at all.
+ */
+typedef struct {
+    KSCrashReportDestination inner;
+    size_t written;
+} CappedDestination;
+
+static bool cappedOpen(void *context)
+{
+    CappedDestination *capped = context;
+    return capped->inner.open(capped->inner.context);
+}
+
+static bool cappedWrite(const char *data, int length, void *context)
+{
+    CappedDestination *capped = context;
+    // `written` never passes the limit, so the subtraction cannot wrap.
+    if (length < 0 || (size_t)length > KSCRS_MAX_REPORT_SIZE - capped->written) {
+        KSLOG_ERROR("A completed report is larger than the store reads back (%zu bytes); not storing it",
+                    (size_t)KSCRS_MAX_REPORT_SIZE);
+        return false;
+    }
+    capped->written += (size_t)length;
+    return capped->inner.write(data, length, capped->inner.context);
+}
+
+static bool cappedFlush(void *context)
+{
+    CappedDestination *capped = context;
+    return capped->inner.flush(capped->inner.context);
+}
+
+static void cappedClose(void *context)
+{
+    CappedDestination *capped = context;
+    capped->inner.close(capped->inner.context);
+}
+
+/** Wraps a destination so that a report written to it stays within the store's readable size.
+ *
+ * @param capped Storage for the wrapper, which outlives the returned destination.
+ *
+ * @param inner The destination the bytes go to.
+ *
+ * @return The wrapping destination.
+ */
+static KSCrashReportDestination cappedDestination(CappedDestination *capped, KSCrashReportDestination inner)
+{
+    *capped = (CappedDestination) { .inner = inner, .written = 0 };
+    return (KSCrashReportDestination) {
+        .open = cappedOpen, .write = cappedWrite, .flush = cappedFlush, .close = cappedClose, .context = capped
+    };
+}
+
 /** Hands the report built in the event's memory to the event's completion, which writes the
  * finished report to the event's file.
  *
@@ -332,7 +393,8 @@ static bool completeReportInMemory(KSCrash_MonitorContext *monitorContext)
 {
     const KSCrashReportMemory *built = &monitorContext->reportMemory;
     KSCrashReportFile *file = &monitorContext->reportFile;
-    KSCrashReportDestination fileDestination = kscrd_fileDestination(file);
+    CappedDestination capped;
+    KSCrashReportDestination fileDestination = cappedDestination(&capped, kscrd_fileDestination(file));
     // The completion opens the file once it has a report to put in it, so a completion that
     // gives up leaves no file behind.
     const bool isComplete = !built->failed && built->length > 0 &&
@@ -899,7 +961,9 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     //                              (e.g. Termination injects a report, Memory checks for OOM).
     // The required monitors are always in the set, so a false here is a
     // registry failure, never an empty selection.
+    atomic_store(&g_acceptsReports, true);
     if (kscm_enableMonitors() == false) {
+        atomic_store(&g_acceptsReports, false);
         KSLOG_ERROR("The crash monitors could not be enabled");
         return KSCrashInstallErrorCouldNotInitializeCrashState;
     }
@@ -1030,7 +1094,7 @@ static bool isCompletedReportValid(const char *writerID, const char *errorType, 
 KSCrashReportOutcome kscrash_reportSnapshot(const char *writerID, const char *errorType, KSCrashReportOmission omitting,
                                             KSCrashReportCompletion complete, void *context)
 {
-    if (!g_installed) {
+    if (!atomic_load(&g_acceptsReports)) {
         return KSCrashReportOutcomeNotInstalled;
     }
     if (!isCompletedReportValid(writerID, errorType, complete)) {
@@ -1042,7 +1106,9 @@ KSCrashReportOutcome kscrash_reportSnapshot(const char *writerID, const char *er
 KSCrashReportOutcome kscrash_reportIdentity(const char *writerID, const char *errorType,
                                             KSCrashReportCompletion complete, void *context)
 {
-    if (!g_installed) {
+    // A reporter-only install never takes one: its store writes into a staging folder that only
+    // a corpse capture is published out of, so the report would be swept, unseen.
+    if (!atomic_load(&g_acceptsReports)) {
         return KSCrashReportOutcomeNotInstalled;
     }
     if (!isCompletedReportValid(writerID, errorType, complete)) {
@@ -1060,7 +1126,8 @@ KSCrashReportOutcome kscrash_reportIdentity(const char *writerID, const char *er
                          !built.failed && built.length > 0;
 
     KSCrashReportMemory completed = { 0 };
-    KSCrashReportDestination completedDestination = kscrd_memoryDestination(&completed);
+    CappedDestination capped;
+    KSCrashReportDestination completedDestination = cappedDestination(&capped, kscrd_memoryDestination(&completed));
     char storedID[KSID_SIZE];
     const bool stored = isBuilt && complete(built.bytes, built.length, &completedDestination, context) &&
                         !completed.failed && completed.length > 0 && completed.length <= INT_MAX &&
@@ -1133,6 +1200,7 @@ KSCrashInstallErrorCode
 kscrash_testcode_exchangeInstallState(bool installed, KSCrashInstallErrorCode failure, bool *wasInstalled)
 {
     *wasInstalled = atomic_exchange(&g_installed, installed);
+    atomic_store(&g_acceptsReports, installed);
     KSCrashInstallErrorCode previous = g_installFailure;
     g_installFailure = failure;
     return previous;

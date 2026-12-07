@@ -46,8 +46,8 @@ extension KSCrash {
     ///   - type: The report's error type.
     ///   - id: The code writing the report.
     ///   - capture: What KSCrash captures to build the report `complete` receives.
-    ///   - complete: Receives the report to change in place. The report keeps the id it arrives
-    ///     with. Nothing is stored when it throws. It runs while the report is being written,
+    ///   - complete: Receives the report to change in place. The report keeps the id and the
+    ///     writer's id it arrives with. Nothing is stored when it throws. It runs while the report is being written,
     ///     so it does not report anything itself.
     /// - Returns: The stored report's id.
     /// - Throws: ``ReportError``, or whatever `complete` throws.
@@ -109,11 +109,14 @@ private final class ReportCompletion {
             throw ReportError.notCaptured
         }
         // The id is KSCrash's to give: the store files the report under the id it carries, and
-        // a report stored under an id already in use would replace that report.
+        // a report stored under an id already in use would replace that report. The writer's id
+        // was checked on the way in (no built-in monitor's), so the report keeps that one too.
         let id = report.report.id
         reportID = id
         try complete(&report)
-        guard report.report.id == id else { throw ReportError.identityChanged }
+        guard report.report.id == id, report.report.monitorId == writer.rawValue else {
+            throw ReportError.identityChanged
+        }
         do {
             // A plain encoder: the model's types carry their own wire formats (its dates and
             // metadata encode themselves), so no strategy is set. Sorted keys make the same

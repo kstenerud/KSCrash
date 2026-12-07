@@ -146,6 +146,13 @@ typedef struct KSCrash_MonitorContext {
      */
     const char *errorTypeOverride;
 
+    /** Who wrote the report, for a report written through the report call rather than raised by a
+     *  monitor. The report carries it as its monitor id, and its error section holds only its type:
+     *  no monitor writes a section into it, whatever monitor shares the id. NULL for an event a
+     *  monitor raised. Must remain valid until handling completes.
+     */
+    const char *reportWriterId;
+
     /** Context available to you in monitor API context.
      */
     void *callbackContext;

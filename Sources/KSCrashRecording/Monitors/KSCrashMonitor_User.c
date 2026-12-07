@@ -115,9 +115,10 @@ KSCrashReportOutcome kscm_user_reportSnapshot(const char *writerID, const char *
     }
 
     kscm_fillMonitorContext(ctx, kscm_user_getAPI());
-    // The report is the caller's, so it carries the caller's id and type. With an id that is
-    // not this monitor's, the report writer adds no user-reported section either.
-    ctx->monitorId = writerID;
+    // The report is the caller's, so it carries the caller's id and type. The event stays this
+    // monitor's: the caller's id names who wrote the report and decides nothing else, so no
+    // monitor that shares it is asked for a section.
+    ctx->reportWriterId = writerID;
     ctx->errorTypeOverride = errorType;
     ctx->omitBinaryImages = (omitting & KSCrashReportOmissionBinaryImages) != 0;
     // Built in memory, so the caller completes it before it reaches the disk.
