@@ -97,8 +97,8 @@ made, it is recorded here.
   `kshang_isRunning` answers true until the hang is finished. One part does
   not carry on: the system holds whether a monitor is running, and stops
   counting the watchdog at the uninstall, so from then the crash pipeline no
-  longer makes its contextual-info call to it, and a fatal event before the
-  hang ends is not tied to that hang. Only tests uninstall a monitor mid-run:
+  longer calls its `willHandleEvent`, and a fatal event before the hang ends is
+  not tied to that hang. Only tests uninstall a monitor mid-run:
   the monitors are fixed once installed
   ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)). The path stays
   as it is all the same. Shrinking it to a stop that drops the hang was

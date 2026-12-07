@@ -1,5 +1,5 @@
 ---
-applyTo: "Sources/KSCrashRecording/KSCrashC.c,Sources/KSCrashRecordingCore/KSCrashMonitorRegistry.c,Sources/KSCrashRecordingCore/include/KSCrashMonitorRegistry.h,Sources/KSCrashRecordingCore/KSCrashMonitor.c,Sources/KSCrashRecordingCore/include/KSCrashMonitor.h,Sources/KSCrashRecordingCore/include/KSCrashMonitorAPI.h,Sources/KSCrashMonitorPlugins/**,Sources/KSCrashRecording/KSCrashReportStoreC.m,Sources/KSCrashProfiler/**,Tests/KSCrashRecordingCoreTests/KSCrashMonitorRegistry_Tests.m,Tests/KSCrashMonitorPluginsTests/**"
+applyTo: "Sources/KSCrashRecording/KSCrashC.c,Sources/KSCrashRecordingCore/KSCrashMonitorRegistry.c,Sources/KSCrashRecordingCore/include/KSCrashMonitorRegistry.h,Sources/KSCrashRecordingCore/KSCrashMonitor.c,Sources/KSCrashRecordingCore/include/KSCrashMonitor.h,Sources/KSCrashRecordingCore/include/KSCrashMonitorAPI.h,Sources/KSCrashMonitorPlugins/**,Sources/KSCrashRecording/KSCrashReportStoreC.m,Tests/KSCrashRecordingCoreTests/KSCrashMonitorRegistry_Tests.m,Tests/KSCrashMonitorPluginsTests/**"
 ---
 
 # Monitor registry decisions
@@ -29,9 +29,10 @@ them. When a decision changes or a new one is made, it is recorded here.
   chosen over "crash time" and over `willReportEvent` (an event can still be
   dropped after the hook runs) and `willWriteReport` (already a different hook
   on `UnsafeCrashTimeCallbacks`). A monitor that sets none has no hook. The C
-  table's slot has the same name, `willHandleEvent` (it was
-  `addContextualInfoToEvent`): one hook, one name, and the name says when it
-  runs, where the old one said one of the things a monitor might do in it.
+  table's slot has the same name, `willHandleEvent`: one hook, one name, and
+  the name says when it runs. Rejected for the C slot: a name that says one of
+  the things a monitor might do in the hook (adding contextual info to the
+  event).
 - **A monitor's kind comes from how it was registered.** `kscm_addBuiltInMonitor`
   registers a built-in, and only the built-in table (`setMonitors` in
   `KSCrashC.c`) calls it. Everything else, `kscm_addPluginMonitor`, is a plugin.
@@ -56,28 +57,32 @@ them. When a decision changes or a new one is made, it is recorded here.
   the copy. Rejected: id and flags as callbacks the registry calls once, which
   is what this replaces: "asked once" was a rule each caller had to keep, where
   a field leaves nothing to ask.
-- **Only the id is required, and there is no default table.** A table used to
-  start as a copy of a default one whose every slot was a no-op and whose id
-  was the placeholder "unset" (`kscma_initAPI`), so a slot a monitor forgot was
-  a no-op that hid the mistake, and the system could not tell a monitor with no
-  event hook from one that had left it out. Now a monitor writes its own table,
-  a constant one for every built-in, and a slot it leaves NULL is a callback it
-  does not have: the system checks before each call. A table without an id, or
-  with one too long to hold whole, is refused at the add (`kscma_hasUsableId`),
-  and Swift validation refuses it before that. "unset" is no longer special.
-  Rejected: requiring `init` and the install hook, which four built-ins and
-  most test monitors have no use for.
+- **Only the id is required, and there is no default table.** A monitor writes
+  its own table, a constant one for every built-in, and a slot it leaves NULL
+  is a callback it does not have: the system checks before each call. A table
+  without an id, or with one too long to hold whole, is refused at the add
+  (`kscma_hasUsableId`), and Swift validation refuses it before that. No id is
+  a placeholder. Rejected: a default table every monitor starts from, with a
+  no-op in every slot, where a slot a monitor forgot is a no-op that hides the
+  mistake and the system cannot tell a monitor with no event hook from one
+  that left it out. Also rejected: requiring `init` and the install hook, which
+  four built-ins and most test monitors have no use for.
 - **A monitor that cannot exist on a platform is not compiled there.** Signal
   and MachException sit wholly inside `KSCRASH_HAS_SIGNAL` and
   `KSCRASH_HAS_MACH`, getter and header declaration included, and the built-in
-  table lists them under the same conditions. Before, each returned an empty
-  table there.
+  table lists them under the same conditions. Rejected: a getter that returns
+  an empty table on a platform without the monitor.
 - **Code that asks which monitor an event came from compares ids.** The report
   writer matches the event's id against each built-in's id constant
   (`KSCrashMonitorID_*`, declared in the monitor's header, outside any platform
   condition), and reaches for no monitor's table: a report can come from a
   monitor this platform or this install does not have. The install's
-  reserved-id check reads the `monitorId` field of the built-in tables.
+  reserved-id check reads the `monitorId` field of the built-in tables, plus
+  the ids of the built-ins a platform can be built without (MachException,
+  Signal), so the same names are reserved on every platform as the writer
+  reads on every platform. Rejected: reserving them only where they are
+  compiled, which let a plugin on tvOS or watchOS take a name the writer reads
+  as a crash monitor's.
 - **An event is stamped from the system's copy of its monitor.** A monitor
   raising an event names itself by id (`kscm_fillMonitorContext(ctx, id)`),
   and the id and flags written to the event are the ones the registry holds
@@ -85,9 +90,9 @@ them. When a decision changes or a new one is made, it is recorded here.
   say. The lookup takes no lock and runs no monitor code, so it is safe in a
   crash handler. An id the registry does not hold is written as given, with no
   flags; with the pipeline's real callbacks that cannot happen, since a monitor
-  only gets them by being added. Rejected: reading the monitor's own table, as
-  before, which was the last place the system took a monitor's word about
-  itself after the add.
+  only gets them by being added. Rejected: reading the monitor's own table,
+  which would be the one place the system takes a monitor's word about itself
+  after the add.
 - **The callbacks are complete before any monitor is added**
   ([#1036](https://github.com/kstenerud/KSCrash/issues/1036)). A monitor is
   handed the pipeline's callbacks once, in `init`, when it is added, and it
@@ -115,10 +120,9 @@ them. When a decision changes or a new one is made, it is recorded here.
   adds take a table, because the table is what gets copied in. A monitor without
   an id (NULL or empty) cannot be added, and any add
   under an id already registered is refused and asserts in debug, including the
-  same monitor added twice. Rejected: matching tables by `context` plus
-  `monitorId` function, which stood in for the pointer equality the registry
-  had while it held pointers, and kept a "same monitor again" case that a fixed
-  set of monitors has no use for. A bridge that was never registered answers for
+  same monitor added twice. Rejected: matching tables by `context` plus id,
+  a stand-in for comparing table pointers, which keeps a "same monitor again"
+  case that a fixed set of monitors has no use for. A bridge that was never registered answers for
   whichever monitor holds its id; with the id as the identity that is the right
   answer, and nothing outside the system can ask.
 - **Monitors are changed one at a time, and an overlapping change is refused.**
@@ -154,10 +158,10 @@ them. When a decision changes or a new one is made, it is recorded here.
   a retry path, which needed the previous attempt's strings freed and built-ins
   re-added without tripping the duplicate-id refusal, and which nothing used.
 - **The install's error carries what the failing step knew.** A step that fails
-  knows more than its code: the path, the errno, the plugin's id. It used to
-  log that and return the code alone. The failure the C install already keeps
-  as final is now a record (`KSCrashInstallFailure`: code, path, errno, monitor
-  id), filled in by the failing step and read with `kscrash_getInstallFailure`.
+  knows more than its code: the path, the errno, the plugin's id. The failure
+  the C install keeps as final is a record (`KSCrashInstallFailure`: code,
+  path, errno, monitor id), filled in by the failing step and read with
+  `kscrash_getInstallFailure`.
   The install calls still return the code. The record also counts the install
   calls that have got it (`callCount`), so a caller can tell a call that failed
   from a call that was answered with the earlier failure and did not run: the
@@ -170,8 +174,8 @@ them. When a decision changes or a new one is made, it is recorded here.
   buffer it did not fit cannot hold it. `ksfu_makePath` and `kscrs_initialize`
   leave errno as the failing call's, so the step reads it. A path case that
   arrives without its path becomes `.unknown` with the raw code, never an empty
-  string. The two codes no install returned (`CouldNotInitializeMemory`,
-  `CouldNotSetLogFilename`) are gone. Rejected: an out-parameter on the install
+  string. There is a code only for a failure an install step can return.
+  Rejected: an out-parameter on the install
   calls, whose strings the caller would have to own, when the failure already
   lives for the process. Which monitor did not start is not part of this error:
   a monitor that fails to start stays off and the install goes on.
@@ -203,10 +207,9 @@ them. When a decision changes or a new one is made, it is recorded here.
   itself starting no monitor that counts, and that pass uninstalls whatever it
   did start (the plugins), so it too leaves nothing running. Monitors that are
   running stay for the run, so the call cannot be used to take a working
-  install apart. With it the install keeps no list of its own plugins
-  (`g_plugins` is gone): the registry holds a copy of each table. Rejected: a
-  cleanup call that works at any time and reopens the set, which would have put
-  a stronger call in the header than the three it replaced.
+  install apart. The install keeps no list of its own plugins: the registry
+  holds a copy of each table. Rejected: a cleanup call that works at any time,
+  which would reopen the set.
 - **A monitor that fails to start does not fail the install.** It stays off and
   the install goes on, as a debugger-unsafe monitor does under a debugger. Only
   a pass that starts none of the monitors that count fails it.
@@ -245,9 +248,8 @@ them. When a decision changes or a new one is made, it is recorded here.
   `kscm_isMonitorRunning`, the notifications are `notifyAllMonitorsInstalled`
   and `notifyRunContextReady`, and a Swift monitor implements `install()`,
   `uninstall()`, `allMonitorsDidInstall()` and `runContextDidBecomeReady()`.
-  Rejected: keeping the word because it was used everywhere, which is what
-  this change exists to undo. Four monitors had needed a second variable beside
-  it to say what was true (`isEnabled && installedState == KSCM_Installed`).
+  Rejected: keeping the word because it was used everywhere. With it, four
+  monitors needed a second variable beside the flag to say what was true.
 - **"Installed" on a bridge would have meant two things, so the bridge says
   "registered".** `Monitor.isRegistered` and `MonitorHost.EventError
   .notRegistered` say the bridge has been added to the pipeline, which is true
@@ -261,14 +263,13 @@ them. When a decision changes or a new one is made, it is recorded here.
   or against one that could not start. This holds for every install, whenever
   it happens, without a second flag per entry or a global "startup is done"
   flag. Rejected: a hook flag separate from the running state, and a global
-  flag opened after the install pass (covers only that pass, and leans on #1042
-  holding). The check and the change are two steps, so two installs racing
+  flag opened after the install pass (covers only that pass, and leans on
+  [#1042](https://github.com/kstenerud/KSCrash/issues/1042) holding). The check and the change are two steps, so two installs racing
   could both call `onInstall`; installing happens once, from one thread
   ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)), so that race is
-  not guarded against. For a built-in this moved the moment its event hook
-  starts running to the end of its `onInstall`, where its own flag used to open
-  at the start: a crash on another thread while Lifecycle is part way through
-  starting gets its report without Lifecycle's part.
+  not guarded against. A built-in's event hook therefore starts running at the
+  end of its `onInstall`: a crash on another thread while Lifecycle is part way
+  through starting gets its report without Lifecycle's part.
 - **`onInstall` says whether the monitor started, and a monitor that did not
   start is not running.** It returns true when the monitor is running. False
   means it could not start and has left itself stopped, and no `onUninstall`
@@ -294,7 +295,7 @@ them. When a decision changes or a new one is made, it is recorded here.
   functions the app calls whenever it likes; and Lifecycle, whose heartbeat
   timer can fire once more after it is cancelled. The Watchdog keeps its own
   logic for finishing a hang (see the watchdog decisions). The rest hold
-  nothing: their hooks are the only code that touched the old flag.
+  nothing: no code of theirs outside the two hooks needs to know.
   DiskMonitor has a timer too and holds nothing: a fire that is already
   running when the timer is cancelled only records the disk sizes once more,
   which is safe at any time.
@@ -312,7 +313,7 @@ them. When a decision changes or a new one is made, it is recorded here.
   thing in those files.
 - **"Plugins do not count toward a working install" stays on the flag.** The
   install pass still leaves out monitors declaring `KSCrashMonitorFlagPlugin`,
-  read from the stored flags, so that behaviour did not change with the kind.
+  read from the stored flags, not from the monitor's kind.
 
 - **DiskMonitor and BootMonitor are `CrashMonitor` types on the Swift monitor
   layer** ([#1048](https://github.com/kstenerud/KSCrash/issues/1048)), the
@@ -321,15 +322,18 @@ them. When a decision changes or a new one is made, it is recorded here.
   free-storage refresh at event time stays its own C function
   (`kscm_system_refreshFreeStorageAtEvent`), handed over as
   `unsafeCallbacks.willHandleEvent`. BootMonitor records the boot time in
-  `allMonitorsDidInstall`. No shipped monitor writes its own C table from
-  Swift any more.
-- **`SidecarMetadataMonitorPlugin` is gone.** It was the base DiskMonitor and
-  BootMonitor were first built on (a key-value sidecar of their own, recorded
-  on a timer and stitched into the report's `system` section), and both left
-  it within days for the System sidecar. Nothing used it after that. It was a
-  second way to write a Swift monitor, outside the monitor layer, and it could
-  only write into `system`, which is KSCrash's own section. With it gone, the
-  only Swift code that fills in a C monitor table is the layer's bridge.
+  `allMonitorsDidInstall`. No shipped Swift monitor writes its own C table.
+- **The monitor layer is the one way to write a Swift monitor.** The only
+  Swift code that fills in a C monitor table is the layer's bridge. Rejected:
+  a second base class for pure-Swift recorders that keep a key-value sidecar
+  of their own and stitch it into the report's `system` section. It sits
+  outside the monitor layer, it can only write into `system`, which is
+  KSCrash's own section, and DiskMonitor and BootMonitor, the two it was made
+  for, record into the System sidecar instead. This supersedes the stitch
+  design's plan to rewrite that class onto `ReportStitching`: nothing replaces
+  it. Whether a
+  plugin gets a metadata store of its own that KSCrash stitches is
+  [#1076](https://github.com/kstenerud/KSCrash/issues/1076).
 - **A launch stitches with the monitors it has**
   ([#1041](https://github.com/kstenerud/KSCrash/issues/1041), closed without a
   change). The store finds a stitcher through the registry, so a monitor this
@@ -365,8 +369,7 @@ them. When a decision changes or a new one is made, it is recorded here.
   ([#927](https://github.com/kstenerud/KSCrash/issues/927)). A monitor's
   section goes under `crash.error.monitor_data.<id>`. The writer keeps one
   exception, the corpse monitor's private section, which its own stitch
-  consumes. The profile exception went away with the profiler ceasing to be a
-  monitor. A key on the table would be a public field serving one private
+  consumes. A key on the table would be a public field serving one private
   built-in, and a free-form key would let a plugin write anywhere under
   `crash.error`.
 
@@ -378,136 +381,6 @@ them. When a decision changes or a new one is made, it is recorded here.
   at delivery, scoped to the run or to a report. Today a plugin outside
   KSCrash cannot open a `SidecarMetadata` store (`creating(at:)` is `package`,
   `reading(at:)` internal), so it writes its own file and its own stitch.
-- **Writing a report is its own capability of KSCrash, separate from
-  monitors.** A monitor is a detector: chosen at install, fixed for the run,
-  hooked into the process. Writing a report needs no monitor and no
-  registration: any code (the app, an SDK built on KSCrash, the profiler,
-  MetricKit) can write one at any time after install. KSCrash supplies what
-  every report shares (its identity, its run, system and process state, the
-  app's metadata, the session, stitching, storage and sending); the writer
-  supplies only its own part, through the report model. The call is on
-  `KSCrash`, Swift only and public. `KSCrashMonitorPlugins` is for monitor
-  plugins and holds none of it; a module that writes reports depends on
-  `KSCrash`. The profiler and MetricKit use the public call, with no side door:
-  if it is not enough for them it is not enough for anyone. A report has a
-  lifecycle and the surface grows into it: first write one now, then start a
-  report, keep it staged while its data collects, and finish or cancel it
-  ([#924](https://github.com/kstenerud/KSCrash/issues/924),
-  [#1068](https://github.com/kstenerud/KSCrash/issues/1068)); the one-shot write
-  is the simplest case of that surface, not a separate one. Writing a report
-  never ends the process: the call has no terminate option, so it never
-  collects something and then kills the app, and a report that ends the process
-  stays with `reportException`. What the report describes is separate from
-  that: it may describe a fatal event (a MetricKit crash diagnostic is the
-  death of an earlier run), and the writer says so in the model. Not built:
-  setting
-  `monitor_data` through the model, which is read-only today and which a writer
-  outside the repo will need; in-repo writers add typed fields to the model.
-- **The call is `KSCrash.shared.report(...)`.** "Report" names the act, where
-  "write" named the mechanism and stops fitting once a report can be started
-  and finished later. It sits beside `reportException`, the same act for one
-  kind of event, which is meant to become an overload of it. The caller passes
-  the report's error type and the writer's id (`ReportWriterID`, a type of its
-  own that lands in `report.monitor_id`), so neither can be left out, then
-  completes the report in a closure that receives it as the model:
-  `report(_ type:, id:, capturing:, complete:)`, returning the report's id.
-- **The writer says what KSCrash captures for the report.** The call takes the
-  kind of capture (`capturing:`, a `ReportCapture`), named for what gets run to
-  build the report the writer receives: `.snapshot`, where the report pipeline captures this process now,
-  for a report about this process (a profile), or `.identity`, where nothing is
-  captured beyond the report's own identity, for a report about something else
-  (a MetricKit diagnostic describes a process that already died, and keeps
-  nothing else the pipeline writes). `.identity` does not run the pipeline, so a
-  writer that would replace what the pipeline writes does not pay for it.
-  An identity report only adds data to the store, so none of the app's
-  crash-time callbacks run for it. Swift has the one call; C has one function
-  per capture (`kscrash_reportSnapshot`, `kscrash_reportIdentity`), since the
-  two share only their argument checks: one raises an event through the User
-  monitor, as `kscrash_reportUserException` does, and the other adds to the
-  store, as `kscrash_addUserReport` does. Rejected, after being built once: one
-  C function with a bool choosing the path, which left arguments that mean
-  nothing to one of the two.
-- **A part the writer has no use for is never captured.** A snapshot takes the
-  parts to leave out (`.snapshot(omitting: .binaryImages)`), which reach the
-  event's context before the report is written (`omitBinaryImages`, the field
-  the profiler set on its own event before it wrote through this call), so the
-  pipeline does not write them. Rejected: writing the part and letting the
-  writer's closure remove it, which builds, decodes and discards it on every
-  report. The image list is the only part with an option, since it is the only
-  one a writer asks to leave out. Threads are the opposite case, a snapshot
-  records none, and asking for them is an addition to the snapshot, not an
-  omission.
-- **The writer completes a snapshot from inside the pipeline's pass.** The
-  pipeline owns a report write from start to finish: the will-write callback,
-  the report built, whoever adds to it, the write into the store, the did-write
-  callback, finalization, with the write gate held throughout. The pipeline
-  builds the report in memory and calls out before the write to disk; the
-  writer's closure runs in that callout, and the pipeline then stores the
-  result and runs every later step itself, as for any report. The closure lives
-  by the rules of everything else that runs in a pass (the app's
-  is-writing callback, a monitor's section writer): a crash in it is a crash in
-  the handler, events that yield to a report in flight are dropped while it
-  runs, and it cannot raise another event. Rejected, after being built once:
-  handing the report out of the pipeline for the caller to complete and store,
-  copied from how MetricKit did it by hand. Every step the pipeline runs after
-  a write then had to be rebuilt outside it: finalize by id, then the did-write
-  callback with the event's requirements carried out, and the write gate, which
-  was missed, so the report was stitched with nothing marking it in flight.
-  The call takes no lock of its own: an identity report never enters the
-  pipeline, and a snapshot enters it as any event does.
-- **An event's report goes to the event's destination, which is its file or
-  its memory.** A `KSCrashReportDestination` is a struct of callbacks (open,
-  write, flush, close) and a context, and the report writer hands its bytes to
-  one without knowing what is behind it. Two exist, a file and heap memory, and
-  a new place for a report to go is a new destination. The event context holds
-  one destination, never empty: the pipeline hands every event out writing to
-  its file, and a source that wants the report completed first points it at
-  the event's memory. The handler writes the report to the destination. For a
-  report in memory it then calls out to the completion, which writes the
-  finished report to the event's file, and from there the report is any other
-  report. A file with no path of its own gets its place in the store, which
-  replaces the `reportPath` member. Rejected, after being built once: one
-  member on the context per place a report can go, and fields on
-  `KSBufferedWriter` that made it a file or a sink depending on which were
-  set. `KSBufferedWriter` stays a file writer and is private to the file
-  destination. Whether a write is async-signal-safe follows from its
-  destination, so an event that needs async safety gets no report in memory.
-- **The app owns what it configures; KSCrash keeps it from breaking the
-  system, not from choosing.** The install is where the app decides how its
-  reporting is set up, and the results of that choice are the app's:
-  - Which monitors and stitchers are installed. A writer that leaves data in a
-    sidecar needs its stitcher installed at the launch that delivers the
-    report. An app that writes such reports and later installs without that
-    stitcher gets them delivered without that data.
-  - The report cap (`maxReportCount`). Every written report counts toward it,
-    oldest deleted first whatever the kind, so an app that writes many reports
-    sets a cap that fits.
-  - When a report is sent. A send skips reports of the current run; an app that
-    wants one sent in the run that wrote it names it
-    (`sendReports(with:only:)`), with the id the write returned.
-- **The profiler stops being a monitor.** It detects nothing and is never
-  started or stopped; it only writes a report when the app asks for one. It
-  writes through the report-writing call above, which runs the report pipeline
-  underneath, hands the caller the report as the model to change, and stores
-  the result. MetricKit writes through the same call. Rejected: registering the profiler at install as
-  a plugin (it is not a monitor, and the app would have to list it), and a call
-  that builds the report without the pipeline (the app's crash-time callbacks and
-  the monitors' event-time updates would stop running for these reports).
-- **A profile's report starts when the profile starts**
-  ([#1068](https://github.com/kstenerud/KSCrash/issues/1068)), after
-  [#1042](https://github.com/kstenerud/KSCrash/issues/1042) and report staging
-  ([#924](https://github.com/kstenerud/KSCrash/issues/924)). Today the samples
-  live in memory and the report is written at the end, so a long profile is
-  heaviest when it is written and a crash loses every sample. The report is
-  written at the start and staged while the profile runs, and the samples go to
-  a per-report sidecar tied to it, holding addresses only. A built-in profiler
-  monitor that only stitches, as UserInfo does, builds the profile at delivery.
-  `endProfile` keeps the report, a new `cancelProfile` deletes it and its
-  sidecar, and a crash mid-profile leaves it staged for the next launch to
-  promote; `writeReport()` goes away. The report carries `binary_images` as
-  every report does and the backend symbolicates, so the in-process symbol
-  lookup goes. A profile is always a report of its own, never part of a crash
-  report: a run has many reports.
 - **A failed install leaves the thread-cache worker running**
   ([#1074](https://github.com/kstenerud/KSCrash/issues/1074)). The worker
   starts before the last step that can fail (plugin registration), and it is a
