@@ -173,9 +173,10 @@ final class InstallConfigurationTests: XCTestCase {
         var config = InstallConfiguration(namespace: "Ns")
         // Built-in ids route sections and sidecars, so a plugin taking one
         // must fail before the C registry's debug-only assert.
-        // "profile" is not in the monitor table, but the profiler registers its own bridge
-        // under it outside the plugin list, so it is reserved all the same.
-        for reserved in ["System", "Watchdog", "UserInfo", "profile"] {
+        // "profile" is not in the monitor table, but profiles are written under it, so it is
+        // reserved all the same. MachException and Signal are reserved on every platform, those
+        // without the monitors included: the report writer reads the names as those monitors.
+        for reserved in ["System", "Watchdog", "UserInfo", "profile", "MachException", "Signal"] {
             config.plugins = [CountedPlugin(id: reserved)]
             XCTAssertThrowsError(try config.validate(), reserved) { error in
                 guard case .invalidConfiguration? = error as? InstallError else { return XCTFail("\(error)") }
