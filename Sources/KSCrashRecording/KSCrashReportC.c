@@ -1761,12 +1761,16 @@ void kscrashreport_writeRecrashReport(const KSCrash_MonitorContext *const monito
         {
             writeError(writer, KSCrashField_Error, monitorContext);
             ksfu_flushBufferedWriter(&bufferedWriter);
-            KSThread thread = ksmc_getThreadFromContext(monitorContext->offendingMachineContext);
-            int threadIndex = ksmc_indexOfThread(monitorContext->offendingMachineContext, thread);
-            int threadRunState = ksthread_getThreadState(thread);
-            writeThread(writer, KSCrashField_CrashedThread, monitorContext, monitorContext->offendingMachineContext,
-                        threadIndex, false, threadRunState, NULL);
-            ksfu_flushBufferedWriter(&bufferedWriter);
+            // An event that is not about a thread of this process (a profile, a report on
+            // another process) has no machine context, and so no crashed thread to write.
+            if (monitorContext->offendingMachineContext != NULL) {
+                KSThread thread = ksmc_getThreadFromContext(monitorContext->offendingMachineContext);
+                int threadIndex = ksmc_indexOfThread(monitorContext->offendingMachineContext, thread);
+                int threadRunState = ksthread_getThreadState(thread);
+                writeThread(writer, KSCrashField_CrashedThread, monitorContext, monitorContext->offendingMachineContext,
+                            threadIndex, false, threadRunState, NULL);
+                ksfu_flushBufferedWriter(&bufferedWriter);
+            }
         }
         writer->endContainer(writer);
 

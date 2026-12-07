@@ -204,6 +204,44 @@ static KSCrashMonitorAPI g_nullContractMonitorAPI;
     XCTAssertEqualObjects(json[@"report"][@"id"], @"4c1b2f3e-0000-4000-8000-00000000000a");
     XCTAssertEqualObjects(json[@"recrash_report"][@"report"][@"id"], @"4c1b2f3e-0000-4000-8000-00000000000a",
                           @"the embedded original keeps its id too");
+    XCTAssertNotNil(json[@"crash"][@"crashed_thread"]);
+}
+
+- (void)testWriteRecrashReportWithoutAMachineContextLeavesOutTheCrashedThread
+{
+    struct KSMachineContext machineContext = { 0 };
+    XCTAssertTrue(ksmc_getContextForThread(pthread_mach_thread_np(pthread_self()), &machineContext, true));
+    KSStackCursor stackCursor;
+    kssc_initSelfThread(&stackCursor, 0);
+
+    KSCrash_MonitorContext context = { 0 };
+    snprintf(context.eventID, sizeof(context.eventID), "4c1b2f3e-0000-4000-8000-00000000000b");
+    context.offendingMachineContext = &machineContext;
+    context.stackCursor = &stackCursor;
+    context.omitBinaryImages = true;
+    context.monitorId = "TestMonitor";
+
+    NSString *path = [self temporaryReportPath];
+    NSDictionary *json = nil;
+    @try {
+        kscrashreport_writeStandardReport(&context, path.UTF8String);
+
+        // The event that recrashed is about no thread of this process, as a profile is, so
+        // it carries no machine context and no stack.
+        KSCrash_MonitorContext recrashContext = { 0 };
+        snprintf(recrashContext.eventID, sizeof(recrashContext.eventID), "ffffffff-ffff-4fff-8fff-ffffffffffff");
+        recrashContext.omitBinaryImages = true;
+        recrashContext.monitorId = "TestMonitor";
+        kscrashreport_writeRecrashReport(&recrashContext, path.UTF8String, "4c1b2f3e-0000-4000-8000-00000000000b");
+        json = [self readJSONObjectAtPath:path];
+    } @finally {
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+    }
+
+    XCTAssertEqualObjects(json[@"report"][@"id"], @"4c1b2f3e-0000-4000-8000-00000000000b");
+    XCTAssertNotNil(json[@"recrash_report"], @"the interrupted report is still embedded");
+    XCTAssertNotNil(json[@"crash"][@"error"]);
+    XCTAssertNil(json[@"crash"][@"crashed_thread"]);
 }
 
 - (void)testWriteStandardReportFencesACustomMonitorSection
