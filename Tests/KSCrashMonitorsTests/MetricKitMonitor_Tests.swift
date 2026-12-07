@@ -180,9 +180,8 @@ import XCTest
             let reportsDirectory = try XCTUnwrap(
                 Self.pipelineReportsDirectory, "a report-writing pipeline should be available")
             guard let reportID = store() else {
-                try XCTSkipIf(
-                    kscm_testcode_isHandlingFatalException(),
-                    "an earlier suite simulated a fatal crash in this process")
+                // An identity report never enters the crash pipeline, so nothing an earlier suite
+                // left in it (a simulated fatal crash) excuses a diagnostic that was not stored.
                 XCTFail("the diagnostic should be stored once the pipeline is installed")
                 throw XCTSkip("no report")
             }

@@ -33,16 +33,17 @@ public enum ReportError: Error, Equatable {
     /// The writer's id is empty or is the id of a built-in monitor, or the error type is empty.
     case invalidArgument
 
-    /// KSCrash refused to capture a report right now, as it does while it is handling a
-    /// fatal crash.
+    /// KSCrash refused to capture a report right now: its report pipeline was already
+    /// handling as many events as it can at once.
     case refused
 
     /// The capture produced no report the model could read.
     case notCaptured
 
-    /// The completed report no longer carries the id it was given.
+    /// The completed report no longer carries the id or the writer's id it was given.
     case identityChanged
 
-    /// The completed report could not be encoded or stored.
+    /// The completed report could not be encoded or stored, or is larger than the store reads
+    /// back.
     case notStored
 }

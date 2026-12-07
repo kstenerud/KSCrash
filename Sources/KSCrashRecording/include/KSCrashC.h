@@ -148,7 +148,7 @@ typedef enum {
      *  no completion. */
     KSCrashReportOutcomeInvalidArgument,
 
-    /** The report pipeline refused the event, as it does while a fatal crash is being handled. */
+    /** The report pipeline refused the event: it was already handling as many as it can at once. */
     KSCrashReportOutcomeRefused,
 
     /** No report was stored: it could not be built, the completion stored nothing, or the
