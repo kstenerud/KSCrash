@@ -47,8 +47,8 @@ import KSCrashReportModel
 ///
 /// DispatchQueue.global().async {
 ///     do {
-///         let url = try profile.writeReport()
-///         print("Report written to: \(url.path)")
+///         let reportID = try profile.writeReport()
+///         print("Report written: \(reportID)")
 ///     } catch {
 ///         print("No report written: \(error)")
 ///     }
