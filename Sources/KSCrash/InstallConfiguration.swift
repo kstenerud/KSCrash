@@ -124,7 +124,9 @@ public struct InstallConfiguration: Sendable {
     // Every knob below starts at the C default (`KSCrashCConfiguration_Default`),
     // the one place a default value is written; the doc comments state them.
 
-    /// Default `.default`.
+    /// A saved report is completed by the monitors and plugins of the launch that sends it, so
+    /// leaving one out sends the reports it saved in earlier launches without what it adds
+    /// at delivery. Default `.default`.
     public var monitors: Monitors
     /// Default 50.
     public var maxReportCount: Int

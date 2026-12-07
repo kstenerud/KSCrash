@@ -61,7 +61,7 @@ static bool dummyOnInstall(__unused void *context)
     return true;
 }
 static void dummyOnUninstall(__unused void *context) { g_dummyRunning = false; }
-static void dummyAddContextualInfoToEvent(struct KSCrash_MonitorContext *eventContext, __unused void *context)
+static void dummyWillHandleEvent(struct KSCrash_MonitorContext *eventContext, __unused void *context)
 {
     if (eventContext != NULL) {
         strncpy(eventContext->eventID, g_eventID, sizeof(eventContext->eventID));
@@ -132,7 +132,7 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
     g_dummyMonitor.flags = KSCrashMonitorFlagAsyncSafe;
     g_dummyMonitor.onInstall = dummyOnInstall;
     g_dummyMonitor.onUninstall = dummyOnUninstall;
-    g_dummyMonitor.addContextualInfoToEvent = dummyAddContextualInfoToEvent;
+    g_dummyMonitor.willHandleEvent = dummyWillHandleEvent;
     g_dummyMonitor.notifyRunContextReady = dummyNotifyRunContextReady;
     g_dummyRunning = false;
     g_dummyRunContextReady = false;

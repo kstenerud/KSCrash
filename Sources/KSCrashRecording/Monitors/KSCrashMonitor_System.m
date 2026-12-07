@@ -575,7 +575,7 @@ static void onUninstall(__unused void *context)
     }
 }
 
-static void addContextualInfoToEvent(__unused KSCrash_MonitorContext *eventContext, __unused void *context)
+static void willHandleEvent(__unused KSCrash_MonitorContext *eventContext, __unused void *context)
 {
     // Bounded: this runs at crash time, possibly from a signal handler.
     // If we can't acquire within the spin limit, just skip — stale values are acceptable.
@@ -663,7 +663,7 @@ KSCrashMonitorAPI *kscm_system_getAPI(void)
         .init = monitorInit,
         .onInstall = onInstall,
         .onUninstall = onUninstall,
-        .addContextualInfoToEvent = addContextualInfoToEvent,
+        .willHandleEvent = willHandleEvent,
         .createStitchedReport = kscm_system_createStitchedReport,
     };
     return &api;
