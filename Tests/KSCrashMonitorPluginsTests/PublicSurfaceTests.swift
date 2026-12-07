@@ -44,6 +44,5 @@ final class PublicSurfaceTests: XCTestCase {
         let bridge = ThirdPartyMonitor.plugin(.init(flag: true))
         XCTAssertTrue(bridge.monitor.configuration.flag)
         XCTAssertFalse(bridge.isInstalled)
-        XCTAssertFalse(bridge.monitor.host.isEnabled)
     }
 }

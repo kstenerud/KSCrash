@@ -27,7 +27,6 @@
 #include "KSCrashMonitorRegistry.h"
 
 #include <assert.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -36,14 +35,14 @@
 // #define KSLogger_LocalLevel TRACE
 #include "KSLogger.h"
 
-// Tests only: lets a test drive the duplicate-id refusal, which asserts in debug builds and
-// would otherwise abort the test process. Never touched outside a test.
-static bool g_duplicateIdAsserts = true;
+// Tests only: lets a test drive the refusals that assert in debug builds and would otherwise
+// abort the test process. Never touched outside a test.
+static bool g_misuseAsserts = true;
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase
-void kscmr_testcode_setDuplicateIdAsserts(bool asserts)
+void kscmr_testcode_setMisuseAsserts(bool asserts)
 {
-    g_duplicateIdAsserts = asserts;
+    g_misuseAsserts = asserts;
 }
 
 #pragma mark - Entries
@@ -55,24 +54,48 @@ static KSCrashMonitorEntry *liveEntry(KSCrashMonitorAPIList *monitorList, size_t
     return atomic_load_explicit(&entry->state, memory_order_acquire) == KSCrashMonitorEntryLive ? entry : NULL;
 }
 
-/** Whether `api` is the monitor in `entry`: the table it was added with, or the entry's own copy
- *  of it. Decided without calling the monitor.
- */
-static bool isSameMonitor(const KSCrashMonitorEntry *entry, const KSCrashMonitorAPI *api)
+static KSCrashMonitorEntry *entryForId(KSCrashMonitorAPIList *monitorList, const char *monitorId)
 {
-    return api != NULL && entry->api.context == api->context && entry->api.monitorId == api->monitorId;
-}
-
-static KSCrashMonitorEntry *entryForMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api)
-{
+    if (monitorId == NULL) {
+        return NULL;
+    }
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry != NULL && isSameMonitor(entry, api)) {
+        if (entry != NULL && entry->monitorId[0] != '\0' &&
+            strncmp(entry->monitorId, monitorId, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
             return entry;
         }
     }
     return NULL;
 }
+
+static void refuseDuplicate(const char *monitorId)
+{
+    KSLOG_ERROR("A monitor with id \"%s\" is already registered. Skipping addition.", monitorId);
+    // Loud in debug, where the mistake is introduced. In release the monitor is simply not
+    // added, which beats misrouting one monitor's sections to another.
+    assert(!g_misuseAsserts);
+}
+
+/** Starts an add or a removal, or refuses it when another one is under way.
+ *
+ *  The monitors are changed from one thread, one change at a time (the install fixes them for
+ *  the run), and that is what lets an add check for its id and then claim an entry as two steps.
+ *  A change that overlaps another, from a second thread or from a monitor's own callback during
+ *  a removal, is a caller's mistake: it is refused rather than waited for, so nothing here ever
+ *  waits on another thread, and the crash path, which only reads, never sees the flag.
+ */
+static bool beginChange(KSCrashMonitorAPIList *monitorList)
+{
+    if (atomic_exchange(&monitorList->isChanging, true)) {
+        KSLOG_ERROR("The monitors are already being changed. Skipping this change.");
+        assert(!g_misuseAsserts);
+        return false;
+    }
+    return true;
+}
+
+static void endChange(KSCrashMonitorAPIList *monitorList) { atomic_store(&monitorList->isChanging, false); }
 
 /** Whether the monitor is enabled. The system holds a plugin's state, so a plugin is never asked;
  *  a built-in is, because it reports a handler that failed to install.
@@ -85,13 +108,28 @@ static bool isEnabled(KSCrashMonitorEntry *entry)
 
 /** Sets the monitor's enabled state. A plugin's state is the system's, and the plugin hears about
  *  it only when it changes. A built-in is always told, and keeps its own state.
+ *
+ *  A plugin is enabled only once it has finished starting, and stops being enabled before it
+ *  starts stopping, so a crash handler never runs its hook against a half-started or half-stopped
+ *  plugin. Enabling happens once, from one thread, so the check and the change need not be one
+ *  atomic step.
  */
 static void setEnabled(KSCrashMonitorEntry *entry, bool enabled)
 {
-    if (entry->kind == KSCrashMonitorKindPlugin && atomic_exchange(&entry->isEnabled, enabled) == enabled) {
+    if (entry->kind == KSCrashMonitorKindBuiltIn) {
+        entry->api.setEnabled(enabled, entry->api.context);
         return;
     }
-    entry->api.setEnabled(enabled, entry->api.context);
+    if (atomic_load(&entry->isEnabled) == enabled) {
+        return;
+    }
+    if (enabled) {
+        entry->api.setEnabled(true, entry->api.context);
+        atomic_store(&entry->isEnabled, true);
+    } else {
+        atomic_store(&entry->isEnabled, false);
+        entry->api.setEnabled(false, entry->api.context);
+    }
 }
 
 #pragma mark - Registration
@@ -109,38 +147,30 @@ static bool addMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorA
     assert(kscma_hasRequiredCallbacks(api));
 
     // Asked once, here, and never again: what the system knows about a monitor is fixed when it
-    // is added. A monitor that never set an id reports the default placeholder, which is not an
-    // identity: several unconfigured monitors are not duplicates of each other.
+    // is added. The id is the monitor's identity: it routes report sections, sidecar directories
+    // and stitch callbacks, and every call after this one names the monitor by it. So a monitor
+    // without a real id cannot be added, and neither can one whose id another monitor holds.
     const char *reportedId = api->monitorId(api->context);
-    const bool hasId = reportedId != NULL && reportedId[0] != '\0' &&
-                       strncmp(reportedId, KSCRASH_MONITOR_ID_UNSET, KSCRASH_MONITOR_ID_MAX_LENGTH) != 0;
-    const KSCrashMonitorFlag flags = api->monitorFlags(api->context);
-    if (hasId && strnlen(reportedId, KSCRASH_MONITOR_ID_MAX_LENGTH) >= KSCRASH_MONITOR_ID_MAX_LENGTH) {
-        // Lookups compare whole ids, so an id the entry cannot hold whole would never be found.
-        KSLOG_ERROR("Monitor id \"%.*s...\" is %d bytes or longer. Skipping addition.",
-                    KSCRASH_MONITOR_ID_MAX_LENGTH - 1, reportedId, KSCRASH_MONITOR_ID_MAX_LENGTH);
+    if (reportedId == NULL || reportedId[0] == '\0' ||
+        strncmp(reportedId, KSCRASH_MONITOR_ID_UNSET, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
+        KSLOG_ERROR("A monitor without an id cannot be added.");
         return false;
     }
+    if (strnlen(reportedId, KSCRASH_MONITOR_ID_MAX_LENGTH) >= KSCRASH_MONITOR_ID_MAX_LENGTH) {
+        // Lookups compare whole ids, so an id the entry cannot hold whole would never be found.
+        KSLOG_ERROR("Monitor id \"%s\" is %d bytes or longer. Skipping addition.", reportedId,
+                    KSCRASH_MONITOR_ID_MAX_LENGTH);
+        return false;
+    }
+    const KSCrashMonitorFlag flags = api->monitorFlags(api->context);
 
-    // The id, not the table, is what identifies a monitor: it routes report sections, sidecar
-    // directories and stitch callbacks, so two monitors sharing one would be misrouted. Checked
-    // first, over the whole list, because a duplicate can sit in any entry.
-    for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
-        KSCrashMonitorEntry *existing = liveEntry(monitorList, i);
-        if (existing == NULL) {
-            continue;
-        }
-        if (isSameMonitor(existing, api)) {
-            KSLOG_DEBUG("Monitor %s already exists. Skipping addition.", existing->monitorId);
-            return false;
-        }
-        if (hasId && strncmp(existing->monitorId, reportedId, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
-            KSLOG_ERROR("A monitor with id \"%s\" is already registered. Skipping addition.", reportedId);
-            // Loud in debug, where the mistake is introduced. In release the monitor is
-            // simply not added, which beats misrouting one monitor's sections to another.
-            assert(!g_duplicateIdAsserts);
-            return false;
-        }
+    if (!beginChange(monitorList)) {
+        return false;
+    }
+    if (entryForId(monitorList, reportedId) != NULL) {
+        refuseDuplicate(reportedId);
+        endChange(monitorList);
+        return false;
     }
 
     KSCrashMonitorEntry *entry = NULL;
@@ -153,47 +183,18 @@ static bool addMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorA
     if (entry == NULL) {
         // This should never happen, but never say never!
         KSLOG_ERROR("Failed to add monitor API \"%s\"", reportedId);
+        endChange(monitorList);
         return false;
     }
 
     entry->api = *api;
     memset(entry->monitorId, 0, sizeof(entry->monitorId));
-    if (hasId) {
-        strlcpy(entry->monitorId, reportedId, sizeof(entry->monitorId));
-    }
+    strlcpy(entry->monitorId, reportedId, sizeof(entry->monitorId));
     entry->flags = flags;
     entry->kind = kind;
     atomic_store(&entry->isEnabled, false);
     atomic_store_explicit(&entry->state, KSCrashMonitorEntryLive, memory_order_release);
-
-    // Two threads adding the same monitor, or different monitors with the same id, can both pass
-    // the scan above before either goes live. Settle it after the fact by entry order: the
-    // earliest entry wins and a later one backs out. An earlier entry still being filled in may
-    // be the other racer, so it is waited for; it only ever waits on entries below its own, so
-    // two racers never wait on each other, and exactly one survives.
-    for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
-        KSCrashMonitorEntry *existing = &monitorList->entries[i];
-        if (existing == entry) {
-            break;
-        }
-        uint8_t state;
-        while ((state = atomic_load_explicit(&existing->state, memory_order_acquire)) == KSCrashMonitorEntryClaimed) {
-            sched_yield();
-        }
-        if (state != KSCrashMonitorEntryLive) {
-            continue;
-        }
-        if (isSameMonitor(existing, api) ||
-            (hasId && strncmp(existing->monitorId, entry->monitorId, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0)) {
-            KSLOG_ERROR("Monitor \"%s\" was registered concurrently. Backing out.", entry->monitorId);
-            // Taken out the way a removal does it: while it was live an enable pass may have
-            // turned it on, and nothing would turn it off once the entry is gone.
-            atomic_store(&entry->state, KSCrashMonitorEntryClaimed);
-            setEnabled(entry, false);
-            atomic_store(&entry->state, KSCrashMonitorEntryFree);
-            return false;
-        }
-    }
+    endChange(monitorList);
 
     KSLOG_DEBUG("Monitor %s injected.", entry->monitorId);
     return true;
@@ -209,37 +210,22 @@ bool kscmr_addBuiltInMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMo
     return addMonitor(monitorList, api, KSCrashMonitorKindBuiltIn);
 }
 
-void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api)
+void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId)
 {
-    for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
-        KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry == NULL || !isSameMonitor(entry, api)) {
-            continue;
-        }
-        uint8_t expected = KSCrashMonitorEntryLive;
-        if (atomic_compare_exchange_strong(&entry->state, &expected, KSCrashMonitorEntryClaimed)) {
-            setEnabled(entry, false);
-            atomic_store(&entry->state, KSCrashMonitorEntryFree);
-        }
+    if (!beginChange(monitorList)) {
+        return;
     }
+    KSCrashMonitorEntry *entry = entryForId(monitorList, monitorId);
+    if (entry != NULL) {
+        // Out of readers' sight before it stops, so the crash path never runs a stopping monitor.
+        atomic_store(&entry->state, KSCrashMonitorEntryClaimed);
+        setEnabled(entry, false);
+        atomic_store(&entry->state, KSCrashMonitorEntryFree);
+    }
+    endChange(monitorList);
 }
 
 #pragma mark - Queries
-
-static KSCrashMonitorEntry *entryForId(KSCrashMonitorAPIList *monitorList, const char *monitorId)
-{
-    if (monitorId == NULL) {
-        return NULL;
-    }
-    for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
-        KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry != NULL && entry->monitorId[0] != '\0' &&
-            strncmp(entry->monitorId, monitorId, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
-            return entry;
-        }
-    }
-    return NULL;
-}
 
 const KSCrashMonitorAPI *kscmr_getMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId)
 {
@@ -247,13 +233,7 @@ const KSCrashMonitorAPI *kscmr_getMonitor(KSCrashMonitorAPIList *monitorList, co
     return entry != NULL ? &entry->api : NULL;
 }
 
-bool kscmr_isMonitorEnabled(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api)
-{
-    KSCrashMonitorEntry *entry = entryForMonitor(monitorList, api);
-    return entry != NULL && isEnabled(entry);
-}
-
-bool kscmr_isMonitorEnabledById(KSCrashMonitorAPIList *monitorList, const char *monitorId)
+bool kscmr_isMonitorEnabled(KSCrashMonitorAPIList *monitorList, const char *monitorId)
 {
     KSCrashMonitorEntry *entry = entryForId(monitorList, monitorId);
     return entry != NULL && isEnabled(entry);
@@ -308,9 +288,9 @@ bool kscmr_enableMonitors(KSCrashMonitorAPIList *monitorList)
     return anyMonitorActive;
 }
 
-void kscmr_setMonitorEnabled(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api, bool enabled)
+void kscmr_setMonitorEnabled(KSCrashMonitorAPIList *monitorList, const char *monitorId, bool enabled)
 {
-    KSCrashMonitorEntry *entry = entryForMonitor(monitorList, api);
+    KSCrashMonitorEntry *entry = entryForId(monitorList, monitorId);
     if (entry == NULL) {
         return;
     }

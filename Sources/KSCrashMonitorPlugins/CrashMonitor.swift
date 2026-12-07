@@ -61,8 +61,8 @@ public protocol CrashMonitor: AnyObject {
     /// `init` is written without this monitor's report section.
     init(host: MonitorHost<EventPayload>, configuration: Configuration)
 
-    /// The system enabled or disabled the monitor. The state itself is the system's, readable
-    /// through `host.isEnabled`.
+    /// The system enabled or disabled the monitor. A monitor starts its work when enabled and
+    /// stops it when disabled, so while it is running it is enabled and never needs to ask.
     func enabledDidChange(_ isEnabled: Bool)
 
     /// After all monitors are enabled, before RunContext init (notifyPostMonitorsEnabled).

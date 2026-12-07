@@ -242,7 +242,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after adding.");
 
     // Remove the dummy monitor
-    kscm_removeMonitor(&g_dummyMonitor);
+    kscm_removeMonitor("Dummy Monitor");
     kscm_enableMonitors();
     XCTAssertFalse(g_dummyMonitor.isEnabled(NULL), @"The monitor should be disabled after removal.");
 }
@@ -255,21 +255,21 @@ extern void kscm_testcode_clearHandlingFatalException(void);
     // Flags are read when a monitor is added, so each case registers it afresh.
     g_dummyMonitor.monitorFlags = debuggerUnsafeMonitorFlags;
     kscm_addPluginMonitor(&g_dummyMonitor);
-    kscm_setMonitorEnabled(&g_dummyMonitor, true);
+    kscm_setMonitorEnabled("Dummy Monitor", true);
     bool isEnabled = g_dummyEnabledState;
     XCTAssertEqual(isEnabled, expectedUnderMask, @"A debugger-unsafe monitor stays disabled under a debugger");
-    kscm_setMonitorEnabled(&g_dummyMonitor, false);
+    kscm_setMonitorEnabled("Dummy Monitor", false);
     isEnabled = g_dummyEnabledState;
     XCTAssertFalse(isEnabled);
-    kscm_removeMonitor(&g_dummyMonitor);
+    kscm_removeMonitor("Dummy Monitor");
 
     // Control: a monitor without the flag enables either way.
     g_dummyMonitor.monitorFlags = dummyMonitorFlags;
     kscm_addPluginMonitor(&g_dummyMonitor);
-    kscm_setMonitorEnabled(&g_dummyMonitor, true);
+    kscm_setMonitorEnabled("Dummy Monitor", true);
     isEnabled = g_dummyEnabledState;
     XCTAssertTrue(isEnabled);
-    kscm_removeMonitor(&g_dummyMonitor);
+    kscm_removeMonitor("Dummy Monitor");
 }
 
 #pragma mark - Monitor Exception Handling Tests

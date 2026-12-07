@@ -115,6 +115,13 @@ static const size_t g_monitorMappingCount = sizeof(g_monitorMappings) / sizeof(g
 /** True if KSCrash has been installed. */
 static atomic_bool g_installed = false;
 
+/** Why the install failed, or KSCrashInstallErrorNone while none has. A failed install is final:
+ *  what fails one is the configuration or the device, and neither changes by asking again, so a
+ *  later call returns the same failure rather than spend the app's launch time failing again.
+ *  Written only by an install call, which its callers already run one at a time.
+ */
+static KSCrashInstallErrorCode g_installFailure = KSCrashInstallErrorNone;
+
 // Extension mode only: where a finished report is renamed to once written. The store itself
 // writes into a staging directory below it, so a report is never visible to the app's ingest
 // while this process is still writing it. NULL in a normal install, where the store's own
@@ -430,7 +437,7 @@ bool kscrash_isBuiltInMonitorID(const char *monitorID)
     return false;
 }
 
-static void clearPluginMonitors(void);
+static void uninstallPluginMonitors(void);
 
 // false when the plugin count exceeds the cap or the registry refuses one (an id already
 // registered, say): nothing stays registered then, and the install fails rather than
@@ -450,7 +457,7 @@ static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count)
         if (!kscm_addPluginMonitor(&g_plugins[i])) {
             const char *id = g_plugins[i].monitorId != NULL ? g_plugins[i].monitorId(g_plugins[i].context) : NULL;
             KSLOG_ERROR("The registry refused plugin \"%s\"; failing the install", id != NULL ? id : "<unset>");
-            clearPluginMonitors();
+            uninstallPluginMonitors();
             return false;
         }
         g_pluginCount++;
@@ -460,11 +467,12 @@ static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count)
 
 // Undoes setPluginMonitors. The registry's entries hold copies of these tables,
 // whose context fields are unretained references owned by the caller: a failed
-// install releases them, so the entries must go before they dangle.
-static void clearPluginMonitors(void)
+// install releases them, so the entries must go before they dangle. Only a failed
+// install gets here, so asking each plugin for its id again costs a normal run nothing.
+static void uninstallPluginMonitors(void)
 {
     for (int i = 0; i < g_pluginCount; i++) {
-        kscm_removeMonitor(&g_plugins[i]);
+        kscm_removeMonitor(g_plugins[i].monitorId(g_plugins[i].context));
     }
     g_pluginCount = 0;
 }
@@ -481,29 +489,28 @@ static void setMonitors(KSCrashMonitorType monitorTypes)
             if (effectiveMonitorTypes & g_monitorMappings[i].type) {
                 kscm_addBuiltInMonitor(api);
             } else {
-                kscm_removeMonitor(api);
+                kscm_removeMonitor(api->monitorId(api->context));
             }
         }
     }
 }
 
-// The store paths are the install's strdups; a retry after a failed install
-// re-enters, so the previous attempt's strings are released before the reset
-// drops the pointers. Both install entry points start here.
-static void resetStoreConfig(void)
+// Disables and removes every monitor an install registered, so a failed install leaves nothing
+// running and nothing pointing at plugin objects its caller releases.
+static void uninstallMonitors(void)
 {
-    free((char *)g_reportStoreConfig.reportsPath);
-    free((char *)g_reportStoreConfig.reportSidecarsPath);
-    free((char *)g_reportStoreConfig.runSidecarsPath);
-    free((char *)g_reportStoreConfig.runSummariesPath);
-    free((char *)g_publishedReportsPath);
-    g_publishedReportsPath = NULL;
-    g_reportStoreConfig = KSCrashReportStoreCConfiguration_Default();
+    uninstallPluginMonitors();
+    for (size_t i = 0; i < g_monitorMappingCount; i++) {
+        KSCrashMonitorAPI *api = g_monitorMappings[i].getAPI();
+        if (api != NULL) {
+            kscm_removeMonitor(api->monitorId(api->context));
+        }
+    }
 }
 
 static void handleConfiguration(KSCrashCConfiguration *configuration)
 {
-    resetStoreConfig();
+    g_reportStoreConfig = KSCrashReportStoreCConfiguration_Default();
     g_reportStoreConfig.maxReportCount = configuration->maxReportCount;
     g_reportStoreConfig.maxRunSummaryCount = configuration->maxRunSummaryCount;
 
@@ -672,15 +679,58 @@ static KSCrashInstallErrorCode resolveStoreConfigDefaults(const char *const inst
 #pragma mark - API -
 // ============================================================================
 
-KSCrashInstallErrorCode kscrash_install(const char *const installPath, KSCrashCConfiguration *configuration)
+/** The verdict an install call gets before it runs: already installed, the earlier failure, or
+ *  none when this call is the one that installs.
+ */
+static KSCrashInstallErrorCode earlierInstallResult(void)
 {
-    KSLOG_DEBUG("Installing crash reporter.");
-
     if (g_installed) {
         KSLOG_DEBUG("Crash reporter already installed.");
         return KSCrashInstallErrorAlreadyInstalled;
     }
+    if (g_installFailure != KSCrashInstallErrorNone) {
+        KSLOG_ERROR("The install already failed (%d); not trying again.", g_installFailure);
+    }
+    return g_installFailure;
+}
 
+/** Records a failed install as final and uninstalls whatever it registered. */
+static KSCrashInstallErrorCode finishInstall(KSCrashInstallErrorCode result)
+{
+    if (result != KSCrashInstallErrorNone) {
+        uninstallMonitors();
+        g_installFailure = result;
+    }
+    return result;
+}
+
+static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCConfiguration *configuration);
+static KSCrashInstallErrorCode installForCorpseReporting(const char *const installPath, KSCrashMonitorAPI *pluginAPIs,
+                                                         int pluginCount);
+
+KSCrashInstallErrorCode kscrash_install(const char *const installPath, KSCrashCConfiguration *configuration)
+{
+    KSLOG_DEBUG("Installing crash reporter.");
+    KSCrashInstallErrorCode earlier = earlierInstallResult();
+    if (earlier != KSCrashInstallErrorNone) {
+        return earlier;
+    }
+    return finishInstall(install(installPath, configuration));
+}
+
+KSCrashInstallErrorCode kscrash_installForCorpseReporting(const char *const installPath, KSCrashMonitorAPI *pluginAPIs,
+                                                          int pluginCount)
+{
+    KSLOG_DEBUG("Installing crash reporter in extension (reporter-only) mode.");
+    KSCrashInstallErrorCode earlier = earlierInstallResult();
+    if (earlier != KSCrashInstallErrorNone) {
+        return earlier;
+    }
+    return finishInstall(installForCorpseReporting(installPath, pluginAPIs, pluginCount));
+}
+
+static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCConfiguration *configuration)
+{
     if (installPath == NULL) {
         KSLOG_ERROR("Invalid parameters: installPath is NULL.");
         return KSCrashInstallErrorInvalidParameter;
@@ -794,7 +844,6 @@ KSCrashInstallErrorCode kscrash_install(const char *const installPath, KSCrashCC
     // registry failure, never an empty selection.
     if (kscm_enableMonitors() == false) {
         KSLOG_ERROR("The crash monitors could not be enabled");
-        clearPluginMonitors();
         return KSCrashInstallErrorCouldNotInitializeCrashState;
     }
     kscm_notifyPostMonitorsEnabled();
@@ -820,15 +869,9 @@ KSCrashInstallErrorCode kscrash_install(const char *const installPath, KSCrashCC
 
 void kscrash_thwartTailCallOptimisation(void) { KS_THWART_TAIL_CALL_OPTIMISATION }
 
-KSCrashInstallErrorCode
-    kscrash_installForCorpseReporting(const char *const installPath, KSCrashMonitorAPI *pluginAPIs, int pluginCount)
+static KSCrashInstallErrorCode installForCorpseReporting(const char *const installPath, KSCrashMonitorAPI *pluginAPIs,
+                                                         int pluginCount)
 {
-    KSLOG_DEBUG("Installing crash reporter in extension (reporter-only) mode.");
-
-    if (g_installed) {
-        KSLOG_DEBUG("Crash reporter already installed.");
-        return KSCrashInstallErrorAlreadyInstalled;
-    }
     if (installPath == NULL) {
         KSLOG_ERROR("Invalid parameters: installPath is NULL.");
         return KSCrashInstallErrorInvalidParameter;
@@ -843,7 +886,7 @@ KSCrashInstallErrorCode
     // the app at read time), no thread cache (it only knows this process's threads; remote
     // threads are named straight from the kernel), and no dynamic-linker symbol cache
     // (a subject's frames must resolve against its provided images, never this process's).
-    resetStoreConfig();
+    g_reportStoreConfig = KSCrashReportStoreCConfiguration_Default();
     g_reportStoreConfig.maxReportCount = 0;  // Never prune from here.
     // The crashed app may have been launched before the first unlock after a reboot; its report
     // is written then too. Folders created below take the base folder's class.
@@ -964,6 +1007,19 @@ __attribute__((unused)) const char *kscrash_testcode_exchangeDeviceID(const char
     return atomic_exchange_explicit(&g_deviceID, deviceID, memory_order_acq_rel);
 }
 
+/** Replaces whether the process counts as installed and why an earlier install failed, and
+ *  returns what they were, so a test can stand in a process whose install failed and restore it.
+ */
+__attribute__((unused))  // For tests. Declared as extern in TestCase
+KSCrashInstallErrorCode
+kscrash_testcode_exchangeInstallState(bool installed, KSCrashInstallErrorCode failure, bool *wasInstalled)
+{
+    *wasInstalled = atomic_exchange(&g_installed, installed);
+    KSCrashInstallErrorCode previous = g_installFailure;
+    g_installFailure = failure;
+    return previous;
+}
+
 __attribute__((unused))  // For tests. Declared as extern in TestCase
 void kscrash_testcode_setLastRunID(const char *runID)
 {
@@ -1054,9 +1110,9 @@ bool kscrash_testcode_setPluginMonitors(KSCrashMonitorAPI *apis, int count)
 }
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase
-void kscrash_testcode_clearPluginMonitors(void)
+void kscrash_testcode_uninstallPluginMonitors(void)
 {
-    clearPluginMonitors();
+    uninstallPluginMonitors();
 }
 
 // g_plugins records which tables this install registered, so a failed install

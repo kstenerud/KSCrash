@@ -106,6 +106,14 @@ static KSCrashMonitorAPI g_nullContractMonitorAPI;
 @implementation KSCrashTestRestrictedSecret
 @end
 
+/** Removes a monitor a test registered. A test that never set it up leaves the table zeroed. */
+static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
+{
+    if (api->monitorId != NULL) {
+        kscm_removeMonitor(api->monitorId(api->context));
+    }
+}
+
 @interface KSCrashReportC_Tests : XCTestCase
 @end
 
@@ -122,9 +130,9 @@ static KSCrashMonitorAPI g_nullContractMonitorAPI;
 
 - (void)tearDown
 {
-    kscm_removeMonitor(&_customMonitorAPI);
-    kscm_removeMonitor(&_profileLikeMonitorAPI);
-    kscm_removeMonitor(&_floatMonitorAPI);
+    removeMonitorIfSet(&_customMonitorAPI);
+    removeMonitorIfSet(&_profileLikeMonitorAPI);
+    removeMonitorIfSet(&_floatMonitorAPI);
     [super tearDown];
 }
 
@@ -414,7 +422,7 @@ static KSCrashMonitorAPI g_nullContractMonitorAPI;
         // Same in an array: the element is not added, rather than added as null.
         XCTAssertEqualObjects(section[@"list"], (@[ @"a", @"b" ]));
     } @finally {
-        kscm_removeMonitor(&g_nullContractMonitorAPI);
+        removeMonitorIfSet(&g_nullContractMonitorAPI);
         [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
     }
 #endif

@@ -69,7 +69,8 @@ extension KSCrash {
     /// sides derive the report area's layout from it identically. Throws the area's own
     /// resolution errors: `InstallError.containerUnavailable` for an unresolvable app group,
     /// `InstallError.invalidConfiguration` when the area belongs to a normal install, and
-    /// the install's own `InstallError` when the install itself fails.
+    /// the install's own `InstallError` when the install itself fails. A failed install is
+    /// final, as for `install(_:)`.
     ///
     /// ```swift
     /// struct MyCrashReporter: CrashReporterExtension {

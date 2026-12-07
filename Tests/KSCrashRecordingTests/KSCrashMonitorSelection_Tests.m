@@ -28,6 +28,7 @@
 #import "KSSystemCapabilities.h"
 
 #import "KSCrashC.h"
+#import "KSCrashCConfiguration.h"
 #import "KSCrashMonitor.h"
 #import "KSCrashMonitorAPI.h"
 #import "KSCrashMonitorType.h"
@@ -39,9 +40,11 @@ extern void kscm_testcode_restoreState(struct KSCrashMonitorSavedState *saved);
 static struct KSCrashMonitorSavedState *g_savedMonitorState;
 extern void kscrash_testcode_setMonitors(KSCrashMonitorType monitorTypes);
 extern bool kscrash_testcode_setPluginMonitors(KSCrashMonitorAPI *apis, int count);
-extern void kscmr_testcode_setDuplicateIdAsserts(bool asserts);
-extern void kscrash_testcode_clearPluginMonitors(void);
+extern void kscmr_testcode_setMisuseAsserts(bool asserts);
+extern void kscrash_testcode_uninstallPluginMonitors(void);
 extern void *kscrash_testcode_savePluginMonitors(void);
+extern KSCrashInstallErrorCode kscrash_testcode_exchangeInstallState(bool installed, KSCrashInstallErrorCode failure,
+                                                                     bool *wasInstalled);
 extern void kscrash_testcode_restorePluginMonitors(void *saved);
 
 static const char *pluginMonitorId(__unused void *context) { return "TestPlugin"; }
@@ -92,6 +95,26 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     XCTAssertEqual(kscm_getMonitor("Signal"), NULL);
 }
 
+- (void)testAFailedInstallIsFinal
+{
+    // Stands in a process whose install failed. A later call of either kind gets that failure
+    // back without running, so it creates nothing and registers nothing.
+    bool wasInstalled = false;
+    KSCrashInstallErrorCode previousFailure =
+        kscrash_testcode_exchangeInstallState(false, KSCrashInstallErrorCouldNotCreatePath, &wasInstalled);
+    NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    KSCrashCConfiguration config = KSCrashCConfiguration_Default();
+
+    XCTAssertEqual(kscrash_install(root.fileSystemRepresentation, &config), KSCrashInstallErrorCouldNotCreatePath);
+    XCTAssertEqual(kscrash_installForCorpseReporting(root.fileSystemRepresentation, NULL, 0),
+                   KSCrashInstallErrorCouldNotCreatePath);
+    XCTAssertFalse([NSFileManager.defaultManager fileExistsAtPath:root]);
+    XCTAssertFalse(kscrash_isInstalled());
+
+    bool ignored = false;
+    kscrash_testcode_exchangeInstallState(wasInstalled, previousFailure, &ignored);
+}
+
 - (void)testDefaultSetIsEveryDetectorButZombie
 {
     kscrash_testcode_setMonitors(KSCrashMonitorTypeDefault);
@@ -108,6 +131,8 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
         XCTAssertNotEqual(kscm_getMonitor(monitor.UTF8String), NULL, @"%@", monitor);
     }
     XCTAssertEqual(kscm_getMonitor("Zombie"), NULL);
+    // An install selects once; a second selection starts from an empty registry the same way.
+    kscm_testcode_resetState();
     kscrash_testcode_setMonitors(KSCrashMonitorTypeAll);
     XCTAssertNotEqual(kscm_getMonitor("Zombie"), NULL);
 }
@@ -133,6 +158,10 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     XCTAssertFalse(kscrash_isInstalled());
     XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
     [NSFileManager.defaultManager removeItemAtPath:root error:nil];
+
+    // A failed install is final, so without this every later install in the process would fail.
+    bool ignored = false;
+    kscrash_testcode_exchangeInstallState(false, KSCrashInstallErrorNone, &ignored);
 }
 
 - (void)testClearingPluginMonitorsUnregistersAndDisablesThem
@@ -148,10 +177,10 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     api.isEnabled = pluginIsEnabled;
     XCTAssertTrue(kscrash_testcode_setPluginMonitors(&api, 1));
     XCTAssertNotEqual(kscm_getMonitor("TestPlugin"), NULL);
-    kscm_setMonitorEnabled(kscm_getMonitor("TestPlugin"), true);
+    kscm_setMonitorEnabled("TestPlugin", true);
     XCTAssertTrue(g_pluginEnabled);
 
-    kscrash_testcode_clearPluginMonitors();
+    kscrash_testcode_uninstallPluginMonitors();
 
     XCTAssertEqual(kscm_getMonitor("TestPlugin"), NULL);
     // enableMonitors has already switched the plugins on by the time install
@@ -179,15 +208,15 @@ static bool pluginIsEnabled(__unused void *context) { return g_pluginEnabled; }
     static char pluginContext;
     KSCrashMonitorAPI plugin = earlier;
     plugin.context = &pluginContext;
-    kscmr_testcode_setDuplicateIdAsserts(false);
+    kscmr_testcode_setMisuseAsserts(false);
     bool installed = kscrash_testcode_setPluginMonitors(&plugin, 1);
-    kscmr_testcode_setDuplicateIdAsserts(true);
+    kscmr_testcode_setMisuseAsserts(true);
     XCTAssertFalse(installed);
     // The earlier registration is untouched and nothing of the plugin's stayed behind.
     const KSCrashMonitorAPI *registered = kscm_getMonitor("TestPlugin");
     XCTAssertTrue(registered != NULL && registered->context == earlier.context);
 
-    kscm_removeMonitor(&earlier);
+    kscm_removeMonitor(earlier.monitorId(earlier.context));
     kscrash_testcode_restorePluginMonitors(savedPlugins);
 }
 

@@ -80,32 +80,32 @@ import XCTest
             var list = KSCrashMonitorAPIList()
             XCTAssertTrue(kscmr_addPluginMonitor(&list, Self.bridge.api))
             body(&list)
-            kscmr_removeMonitor(&list, Self.bridge.api)
+            kscmr_removeMonitor(&list, MetricKitMonitor.id)
         }
 
         func testEnableDisable() {
             withRegisteredBridge { list in
-                let api = Self.bridge.api
-                XCTAssertFalse(kscmr_isMonitorEnabled(&list, api))
+                let id = MetricKitMonitor.id
+                XCTAssertFalse(kscmr_isMonitorEnabled(&list, id))
 
-                kscmr_setMonitorEnabled(&list, api, true)
-                XCTAssertTrue(kscmr_isMonitorEnabled(&list, api))
+                kscmr_setMonitorEnabled(&list, id, true)
+                XCTAssertTrue(kscmr_isMonitorEnabled(&list, id))
 
-                kscmr_setMonitorEnabled(&list, api, false)
-                XCTAssertFalse(kscmr_isMonitorEnabled(&list, api))
+                kscmr_setMonitorEnabled(&list, id, false)
+                XCTAssertFalse(kscmr_isMonitorEnabled(&list, id))
             }
         }
 
         func testIdempotentEnable() {
             withRegisteredBridge { list in
-                let api = Self.bridge.api
-                kscmr_setMonitorEnabled(&list, api, true)
-                kscmr_setMonitorEnabled(&list, api, true)
-                XCTAssertTrue(kscmr_isMonitorEnabled(&list, api))
+                let id = MetricKitMonitor.id
+                kscmr_setMonitorEnabled(&list, id, true)
+                kscmr_setMonitorEnabled(&list, id, true)
+                XCTAssertTrue(kscmr_isMonitorEnabled(&list, id))
 
-                kscmr_setMonitorEnabled(&list, api, false)
-                kscmr_setMonitorEnabled(&list, api, false)
-                XCTAssertFalse(kscmr_isMonitorEnabled(&list, api))
+                kscmr_setMonitorEnabled(&list, id, false)
+                kscmr_setMonitorEnabled(&list, id, false)
+                XCTAssertFalse(kscmr_isMonitorEnabled(&list, id))
             }
         }
 
@@ -153,7 +153,7 @@ import XCTest
             // table; adding it to the live registry re-runs `init`, this time with the real
             // exception-handling callbacks the install brought up (see kscm_addPluginMonitor).
             kscm_addPluginMonitor(bridge.api)
-            kscm_setMonitorEnabled(bridge.api, true)
+            kscm_setMonitorEnabled(MetricKitMonitor.id, true)
             return reports
         }()
 

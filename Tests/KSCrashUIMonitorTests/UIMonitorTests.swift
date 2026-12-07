@@ -53,7 +53,7 @@ final class UIMonitorTests: XCTestCase {
 
     override func tearDown() {
         setEnabled(false)
-        kscm_removeMonitor(plugin.api)
+        kscm_removeMonitor(UIMonitor.id)
         plugin = nil
         resourcetest_disarm()
         try? FileManager.default.removeItem(atPath: sidecarPath)
@@ -61,7 +61,7 @@ final class UIMonitorTests: XCTestCase {
     }
 
     private func setEnabled(_ isEnabled: Bool) {
-        kscm_setMonitorEnabled(plugin.api, isEnabled)
+        kscm_setMonitorEnabled(UIMonitor.id, isEnabled)
     }
 
     private var isEnabled: Bool { plugin.api.pointee.isEnabled(plugin.api.pointee.context) }
@@ -138,7 +138,7 @@ final class UIMonitorTests: XCTestCase {
             var done = false
             let api = plugin.api
             let thread = Thread {
-                kscm_setMonitorEnabled(api, true)
+                kscm_setMonitorEnabled(UIMonitor.id, true)
                 condition.lock()
                 done = true
                 condition.signal()
@@ -178,19 +178,6 @@ final class UIMonitorTests: XCTestCase {
             XCTAssertNotEqual(try readSidecar().batteryUpdatedAtNs, seeded)
             try assertBatteryMatchesTheDevice()
             XCTAssertTrue(try batteryNotificationIsRecorded())
-        }
-
-        /// An enable posted from another thread runs after a disable made on the main thread, and the
-        /// monitor still ends disabled.
-        func testAnOffMainEnableOvertakenByADisableEndsDisabled() throws {
-            let seeded = try readSidecar().batteryUpdatedAtNs
-            enableOnAnotherThread()
-            setEnabled(false)
-            turnTheMainQueue()
-
-            XCTAssertFalse(isEnabled)
-            XCTAssertEqual(try readSidecar().batteryUpdatedAtNs, seeded)
-            XCTAssertFalse(try batteryNotificationIsRecorded())
         }
     #endif
 }

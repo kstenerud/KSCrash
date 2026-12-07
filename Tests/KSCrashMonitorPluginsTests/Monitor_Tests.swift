@@ -41,10 +41,15 @@ final class Monitor_Tests: XCTestCase {
 
         let host: MonitorHost<String>
         var enabledChanges: [Bool] = []
+        /// What the system said while each change was being delivered.
+        var systemStateDuringChanges: [Bool] = []
         var postSystemEnables = 0
 
         init(host: MonitorHost<String>, configuration: Void) { self.host = host }
-        func enabledDidChange(_ isEnabled: Bool) { enabledChanges.append(isEnabled) }
+        func enabledDidChange(_ isEnabled: Bool) {
+            enabledChanges.append(isEnabled)
+            systemStateDuringChanges.append(kscm_isMonitorEnabled(Self.id))
+        }
         func systemDidEnable() { postSystemEnables += 1 }
     }
 
@@ -86,16 +91,15 @@ final class Monitor_Tests: XCTestCase {
         let monitor = Monitor(TestMonitor.self)
         let api = monitor.api.pointee
         XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
-        defer { kscm_removeMonitor(monitor.api) }
+        defer { kscm_removeMonitor(TestMonitor.id) }
 
         XCTAssertFalse(api.isEnabled(api.context))
-        kscm_setMonitorEnabled(monitor.api, true)
-        kscm_setMonitorEnabled(monitor.api, true)  // repeat: state unchanged, no second notification
-        kscm_setMonitorEnabled(monitor.api, false)
+        kscm_setMonitorEnabled(TestMonitor.id, true)
+        kscm_setMonitorEnabled(TestMonitor.id, true)  // repeat: state unchanged, no second notification
+        kscm_setMonitorEnabled(TestMonitor.id, false)
 
         XCTAssertEqual(monitor.monitor.enabledChanges, [true, false])
         XCTAssertFalse(api.isEnabled(api.context))
-        XCTAssertFalse(monitor.monitor.host.isEnabled)
 
         api.notifyPostSystemEnable(api.context)
         XCTAssertEqual(monitor.monitor.postSystemEnables, 1)
@@ -136,13 +140,13 @@ final class Monitor_Tests: XCTestCase {
             let monitor = Monitor(TestMonitor.self)
             XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
             XCTAssertNotNil(kscm_getMonitor(TestMonitor.id))
-            kscm_removeMonitor(monitor.api)
+            kscm_removeMonitor(TestMonitor.id)
         }
         XCTAssertNil(kscm_getMonitor(TestMonitor.id))
         // The id is free again: a second bridge with the same id registers.
         let again = Monitor(TestMonitor.self)
         XCTAssertTrue(kscm_addPluginMonitor(again.api))
-        kscm_removeMonitor(again.api)
+        kscm_removeMonitor(TestMonitor.id)
     }
 
     final class SectionMonitor: ReportSectionWriting {
@@ -220,6 +224,25 @@ final class Monitor_Tests: XCTestCase {
         XCTAssertEqual(recordedWriterEvents, ["string payload=kept"])
     }
 
+    func testAnEventThatWouldSuspendThisProcessIsRefusedBeforeItReachesThePipeline() {
+        // Raising it would suspend every other thread, then run this monitor's Swift while they
+        // stay suspended. The bridge is never installed, so an event that gets as far as the
+        // pipeline throws .notInstalled instead.
+        let bridge = Monitor(TestMonitor.self)
+        var local = EventRequirements.nonFatal
+        local.shouldRecordAllThreads = 1
+        XCTAssertThrowsError(try bridge.monitor.host.handle(payload: nil, requirements: local) { _ in }) {
+            XCTAssertEqual($0 as? MonitorHost<String>.EventError, .suspendsThisProcess)
+        }
+
+        // About another process, recording all threads suspends nothing here.
+        XCTAssertThrowsError(
+            try bridge.monitor.host.handle(payload: nil, requirements: .fatalRemoteSubject) { _ in }
+        ) {
+            XCTAssertEqual($0 as? MonitorHost<String>.EventError, .notInstalled)
+        }
+    }
+
     final class StitchMonitor: ReportStitching {
         static let id = "StitchMonitor"
         let host: MonitorHost<Void>
@@ -276,30 +299,32 @@ final class Monitor_Tests: XCTestCase {
         XCTAssertNil(failed)
     }
 
-    func testHostReadsTheSystemsEnabledState() {
+    func testAMonitorIsEnabledOnlyWhileItIsRunning() {
+        // Enabled once it has finished starting, and no longer enabled once it starts stopping.
         let monitor = Monitor(TestMonitor.self)
         XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
-        defer { kscm_removeMonitor(monitor.api) }
-        XCTAssertFalse(monitor.monitor.host.isEnabled)
+        defer { kscm_removeMonitor(TestMonitor.id) }
+        XCTAssertFalse(monitor.isEnabled)
 
-        kscm_setMonitorEnabled(monitor.api, true)
-        XCTAssertTrue(monitor.monitor.host.isEnabled)
-        XCTAssertEqual(monitor.monitor.enabledChanges, [true])
-        kscm_setMonitorEnabled(monitor.api, false)
-        XCTAssertFalse(monitor.monitor.host.isEnabled)
+        kscm_setMonitorEnabled(TestMonitor.id, true)
+        XCTAssertTrue(monitor.isEnabled)
+        kscm_setMonitorEnabled(TestMonitor.id, false)
+        XCTAssertFalse(monitor.isEnabled)
+        XCTAssertEqual(monitor.monitor.enabledChanges, [true, false])
+        XCTAssertEqual(monitor.monitor.systemStateDuringChanges, [false, false])
     }
 
-    func testHostFindsTheRegisteredCopyOfItsTable() {
+    func testTheBridgeFindsTheRegisteredCopyOfItsTable() {
         // Install registers a copy of each plugin's table, not the bridge's own.
         let monitor = Monitor(TestMonitor.self)
         let copy = UnsafeMutablePointer<KSCrashMonitorAPI>.allocate(capacity: 1)
         copy.initialize(to: monitor.api.pointee)
         defer { copy.deallocate() }
         XCTAssertTrue(kscm_addPluginMonitor(copy))
-        defer { kscm_removeMonitor(copy) }
+        defer { kscm_removeMonitor(TestMonitor.id) }
 
-        kscm_setMonitorEnabled(copy, true)
-        XCTAssertTrue(monitor.monitor.host.isEnabled)
+        kscm_setMonitorEnabled(TestMonitor.id, true)
+        XCTAssertTrue(monitor.isEnabled)
     }
 
     func testWithoutUnsafeCallbacksThereIsNoHook() {
@@ -328,14 +353,14 @@ final class Monitor_Tests: XCTestCase {
 
         var list = KSCrashMonitorAPIList()
         XCTAssertTrue(kscmr_addPluginMonitor(&list, monitor.api))
-        defer { kscmr_removeMonitor(&list, monitor.api) }
+        defer { kscmr_removeMonitor(&list, UnsafeCallbacksMonitor.id) }
         var context = KSCrash_MonitorContext()
         context.requirements.asyncSafety = 1
 
         kscmr_addContextualInfoToEvent(&list, &context)
         XCTAssertFalse(context.omitBinaryImages, "the hook stays off while the monitor is disabled")
 
-        kscmr_setMonitorEnabled(&list, monitor.api, true)
+        kscmr_setMonitorEnabled(&list, UnsafeCallbacksMonitor.id, true)
         kscmr_addContextualInfoToEvent(&list, &context)
         XCTAssertTrue(context.omitBinaryImages)
     }
