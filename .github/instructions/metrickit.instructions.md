@@ -32,10 +32,11 @@ When a decision changes or a new one is made, it is recorded here.
   an iOS 18.3.1 payload). Only a diagnostic that names no bundle at all is
   taken to be the app's own, with the app's bundle ID and device hash.
 - **A finalized MetricKit report has no `system.process_name`.** MetricKit
-  gives none, and the skeleton report has none either: its `system` section is
-  filled only by the System stitch at delivery, which a finalized report (hang,
-  disk write, CPU) never gets, and `report.process_name` comes from the event
-  context, which only the corpse monitor sets. It is not filled from this
+  gives none, and the identity report KSCrash builds for the monitor to
+  complete has none either (see `report-call.instructions.md`): a `system`
+  section is filled only by the System stitch at delivery, which a finalized
+  report (hang, disk write, CPU) never gets, and an identity report carries no
+  `report.process_name`. It is not filled from this
   process: the field stays absent rather than take a value MetricKit did not
   give.
 - **A disk write profile has no start time and no duration.** MetricKit gives
