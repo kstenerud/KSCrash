@@ -331,12 +331,13 @@ typedef struct {
      * After calling this function, you should fill out any pertinent information in the returned context, and then call
      * handleWithResult().
      *
-     * @param offendingThread The thread of THIS process that faulted, or MACH_PORT_NULL when none did. It is
-     *        checked against the threads currently inside exception handlers, to recognize a handler that
-     *        crashed and a fault delivered twice. Never pass a thread the event only observes (one being
-     *        sampled or watched): if that thread is writing a report of its own at the time, the event is
-     *        handled as a crash of that thread's handler. The calling thread is registered for recrash
-     *        protection either way.
+     * @param offendingThread The thread of THIS process that faulted, or MACH_PORT_NULL when none did. For an
+     *        event that is fatal to this process, it is checked against the threads currently inside
+     *        exception handlers, to recognize a handler that crashed and a fault delivered twice. So never
+     *        pass such an event a thread it only observes (one being sampled or watched): if that thread is
+     *        writing a report of its own at the time, the event is handled as a crash of that thread's
+     *        handler. A non-fatal event is no fault, and the thread it names is not checked. The calling
+     *        thread is registered for recrash protection either way.
      * @param requirements Requirements and information about how this exception should be handled.
      * @return a monitor context to be filled out and passed to `handleWithResult()`.
      */

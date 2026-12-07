@@ -91,10 +91,11 @@ public struct MonitorHost<Payload>: Sendable {
     /// finalizes, and neither does a locally fatal event, where the process is terminating.
     ///
     /// `offendingThread` is the thread of this process that faulted, or nil when none did,
-    /// which is the case for an event about a healthy process. It decides whether the event
-    /// is handled as a crash of a report handler already running, so never pass a thread the
-    /// event only observes (one being sampled or watched): if that thread is writing a report
-    /// of its own, the event is mistaken for that handler crashing.
+    /// which is the case for an event about a healthy process. For an event that is fatal to
+    /// this process, it decides whether the event is handled as a crash of a report handler
+    /// already running, so never pass such an event a thread it only observes (one being
+    /// sampled or watched): if that thread is writing a report of its own, the event is
+    /// mistaken for that handler crashing. A non-fatal event's thread is not checked.
     public func handle(
         payload: Payload?,
         requirements: EventRequirements,

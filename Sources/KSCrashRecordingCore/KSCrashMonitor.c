@@ -312,6 +312,11 @@ static KSCrash_MonitorContext *notifyException(const mach_port_t offendingThread
     //       of a context switch before we (possibly) suspend threads.
 
     const thread_t thisThread = (thread_t)ksthread_self();
+    // The offending thread marks a recrash only for an event that is this process crashing. A
+    // non-fatal event is raised by healthy code, so the thread it names being inside a handler
+    // is two reports overlapping and no handler crashing. The calling thread is matched
+    // either way.
+    const thread_t faultingThread = kscexc_isLocallyFatal(initialRequirements) ? offendingThread : MACH_PORT_NULL;
 
     // Admission for an event that would rather be dropped than share happens before a
     // handler slot is taken. A slot's index is only reclaimed once every slot is free, so
@@ -323,7 +328,7 @@ static KSCrash_MonitorContext *notifyException(const mach_port_t offendingThread
     // refusal is missed; the event is then dropped rather than recorded as a recrash, which
     // is the same thing we were about to do to it anyway.
     if (initialRequirements.yieldsToReportInFlight &&
-        handlerSlotAlreadyHandlingAnException(atomic_load(&g_state.handlingExceptionIndex), offendingThread,
+        handlerSlotAlreadyHandlingAnException(atomic_load(&g_state.handlingExceptionIndex), faultingThread,
                                               thisThread) < 0 &&
         atomic_load(&g_reportsInFlight) != 0) {
         return &g_state.reportInFlightContext;
@@ -337,7 +342,7 @@ static KSCrash_MonitorContext *notifyException(const mach_port_t offendingThread
     // Our state now
     KSCrash_ExceptionHandlingRequirements requirements = initialRequirements;
     const int recrashedHandlerSlot =
-        handlerSlotAlreadyHandlingAnException(thisThreadHandlerIndex, offendingThread, thisThread);
+        handlerSlotAlreadyHandlingAnException(thisThreadHandlerIndex, faultingThread, thisThread);
     const bool isCrashedDuringExceptionHandling = recrashedHandlerSlot >= 0;
 
     if (thisThreadHandlerIndex > MAX_SIMULTANEOUS_EXCEPTIONS) {
