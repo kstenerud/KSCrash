@@ -48,12 +48,12 @@ final class UIMonitorTests: XCTestCase {
         plugin = UIMonitor.plugin()
         // The system holds a plugin's enabled state, so the monitor is driven the way install
         // drives it: registered, and enabled through the registry.
-        XCTAssertTrue(kscm_addPluginMonitor(plugin.api))
+        XCTAssertTrue(monitortest_addPlugin(plugin.api))
     }
 
     override func tearDown() {
         setEnabled(false)
-        kscm_removeMonitor(UIMonitor.id)
+        monitortest_remove(UIMonitor.id)
         plugin = nil
         resourcetest_disarm()
         try? FileManager.default.removeItem(atPath: sidecarPath)
@@ -61,7 +61,7 @@ final class UIMonitorTests: XCTestCase {
     }
 
     private func setEnabled(_ isEnabled: Bool) {
-        kscm_setMonitorEnabled(UIMonitor.id, isEnabled)
+        monitortest_setEnabled(UIMonitor.id, isEnabled)
     }
 
     private var isEnabled: Bool { plugin.api.pointee.isEnabled(plugin.api.pointee.context) }
@@ -138,7 +138,7 @@ final class UIMonitorTests: XCTestCase {
             var done = false
             let api = plugin.api
             let thread = Thread {
-                kscm_setMonitorEnabled(UIMonitor.id, true)
+                monitortest_setEnabled(UIMonitor.id, true)
                 condition.lock()
                 done = true
                 condition.signal()

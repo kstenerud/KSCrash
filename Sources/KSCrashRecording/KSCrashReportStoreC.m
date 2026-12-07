@@ -377,9 +377,9 @@ static void deleteReportSidecarsForReport(const char *reportID, const KSCrashRep
 
 // Order monitors by priority ascending, so a higher-priority monitor stitches last and wins on any
 // overlapping keys. Ties break on monitor id for a stable order regardless of directory listing order.
-// Compares copies, not registry pointers: the stitch loops copy each monitor by value so a monitor
-// removed concurrently (kscm_removeMonitor) can't leave a dangling registry pointer held across the
-// whole readdir/sort/stitch walk.
+// Compares copies, not registry pointers: the stitch loops copy each monitor by value, so no
+// registry pointer is held across the whole readdir/sort/stitch walk, where a removal (which a
+// test can make) would leave it dangling.
 static int compareMonitorPriority(const void *a, const void *b)
 {
     const KSCrashStitchableMonitor *ma = (const KSCrashStitchableMonitor *)a;

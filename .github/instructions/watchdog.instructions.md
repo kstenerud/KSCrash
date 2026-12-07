@@ -95,8 +95,13 @@ made, it is recorded here.
   hang finish as though it were still on (the monitor still answers enabled, so
   the crash pipeline still calls it), and the monitor stops once it has. Turning
   it back on before then keeps following the same hang. Only tests turn a
-  monitor off mid-run; making that the rule, and shrinking this path to a plain
-  stop, is [#1042](https://github.com/kstenerud/KSCrash/issues/1042).
+  monitor off mid-run: the monitors are fixed once enabled
+  ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)). The path stays
+  as it is all the same. Shrinking it to a stop that drops the hang was
+  rejected: such a stop has to remove the report, delete the sidecar, lower the
+  lifecycle's hang flag and tell listeners, on the watchdog thread, which is as
+  much code as letting the hang finish. And `stopping` is also what keeps a new
+  hang from starting while the monitor stops, so it could not go in any case.
 - **Everything after detection happens on the watchdog thread.** The main thread
   only marks a hang's record ended and hands the hang over. Started, Updated,
   Ended and Failed all come from the watchdog thread, so listeners see them in

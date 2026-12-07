@@ -52,7 +52,14 @@ extern "C" {
  * considered unsafe in a debugging environment or require specific safety
  * measures for asynchronous operations may not be activated.
  *
- * @return bool True if at least one monitor was successfully enabled, false if no monitors were enabled.
+ * This fixes the monitors for the run: it runs once, and from its start no monitor is added.
+ * A second call is refused, and asserts in debug.
+ *
+ * A plugin does not count toward the result. When monitors that count were added and none of
+ * them started, the pass stops whatever it did start, so it leaves nothing running.
+ *
+ * @return bool True if at least one monitor that counts was enabled. False if none was, or the
+ *         call was refused.
  */
 bool kscm_enableMonitors(void);
 
@@ -74,11 +81,12 @@ void kscm_notifyPostMonitorsEnabled(void);
 void kscm_notifyPostSystemEnable(void);
 
 /**
- * Disables all active crash monitors.
+ * Removes every monitor, for an install that failed to take back what it registered.
  *
- * Turns off all currently active monitors.
+ * Refused, with an assert in debug, while any monitor is enabled: an install that failed has
+ * none running, and monitors that are running stay for the run.
  */
-void kscm_disableAllMonitors(void);
+void kscm_removeAllMonitors(void);
 
 /**
  * Adds a plugin monitor to the system.
@@ -94,6 +102,9 @@ void kscm_disableAllMonitors(void);
  * and async safety requirements.
  *
  * The system holds a plugin's enabled state, and never asks the plugin for it.
+ *
+ * The install decides the monitors for the whole run: once kscm_enableMonitors has been
+ * called, an add is refused, and asserts in debug.
  */
 bool kscm_addPluginMonitor(const KSCrashMonitorAPI *api);
 
@@ -106,30 +117,12 @@ bool kscm_addPluginMonitor(const KSCrashMonitorAPI *api);
  */
 bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api);
 
-/** Set one registered monitor's enabled state, outside the bulk enable pass.
- *
- * Applies the same debugger policy as `kscm_enableMonitors`: while a debugger is attached, a
- * monitor flagged `KSCrashMonitorFlagDebuggerUnsafe` stays disabled. It skips the bulk pass's
- * any-monitor-active accounting, and does nothing for a monitor that is not registered.
- *
- * @param monitorId The monitor's id.
- * @param isEnabled The state to set.
- */
-void kscm_setMonitorEnabled(const char *monitorId, bool isEnabled);
-
 /** Whether the monitor registered under `monitorId` is enabled.
  *
  * @param monitorId The monitor's id.
  * @return false when no monitor is registered under that id.
  */
 bool kscm_isMonitorEnabled(const char *monitorId);
-
-/**
- * Disables and removes the monitor registered under `monitorId`. Does nothing when there is none.
- *
- * @param monitorId The monitor's id.
- */
-void kscm_removeMonitor(const char *monitorId);
 
 /** Copy every registered monitor that implements createStitchedReport into `buffer`, by value,
  * up to `capacity`. Drives the final stitch pass (KSCrashSidecarScopeFinal).

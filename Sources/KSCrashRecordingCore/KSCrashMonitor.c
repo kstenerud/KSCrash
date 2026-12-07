@@ -273,10 +273,10 @@ void kscm_notifyPostSystemEnable(void)
     kscmr_notifyPostSystemEnable(&g_state.monitors);
 }
 
-void kscm_disableAllMonitors(void)
+void kscm_removeAllMonitors(void)
 {
     init();
-    kscmr_disableAllMonitors(&g_state.monitors);
+    kscmr_removeAllMonitors(&g_state.monitors);
 }
 
 static KSCrash_MonitorContext *notifyException(const mach_port_t offendingThread,
@@ -507,22 +507,10 @@ bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api)
     return false;
 }
 
-void kscm_setMonitorEnabled(const char *monitorId, bool isEnabled)
-{
-    init();
-    kscmr_setMonitorEnabled(&g_state.monitors, monitorId, isEnabled);
-}
-
 bool kscm_isMonitorEnabled(const char *monitorId)
 {
     init();
     return kscmr_isMonitorEnabled(&g_state.monitors, monitorId);
-}
-
-void kscm_removeMonitor(const char *monitorId)
-{
-    init();
-    kscmr_removeMonitor(&g_state.monitors, monitorId);
 }
 
 const KSCrashMonitorAPI *kscm_getMonitor(const char *monitorId)
@@ -570,6 +558,41 @@ void kscm_setSummarySidecarPathProvider(KSCrashSummarySidecarPathProviderFunc pr
 // ============================================================================
 #pragma mark - Testing API -
 // ============================================================================
+
+// The install fixes the monitors for the run, so nothing outside a test changes them once they
+// are enabled. A test does, to try one monitor on its own or to add its monitor to a process
+// another suite installed; these four are how.
+
+__attribute__((unused))  // For tests. Declared as extern in MonitorTestControl
+bool kscm_testcode_addPluginMonitor(const KSCrashMonitorAPI *api)
+{
+    init();
+    bool wasFixed = atomic_exchange(&g_state.monitors.isFixed, false);
+    bool isAdded = kscm_addPluginMonitor(api);
+    atomic_store(&g_state.monitors.isFixed, wasFixed);
+    return isAdded;
+}
+
+__attribute__((unused))  // For tests. Declared as extern in MonitorTestControl
+void kscm_testcode_removeMonitor(const char *monitorId)
+{
+    init();
+    kscmr_removeMonitor(&g_state.monitors, monitorId);
+}
+
+__attribute__((unused))  // For tests. Declared as extern in MonitorTestControl
+void kscm_testcode_setMonitorEnabled(const char *monitorId, bool isEnabled)
+{
+    init();
+    kscmr_setMonitorEnabled(&g_state.monitors, monitorId, isEnabled);
+}
+
+__attribute__((unused))  // For tests. Declared as extern in MonitorTestControl
+void kscm_testcode_disableAllMonitors(void)
+{
+    init();
+    kscmr_disableAllMonitors(&g_state.monitors);
+}
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase
 void kscm_testcode_resetState(void)

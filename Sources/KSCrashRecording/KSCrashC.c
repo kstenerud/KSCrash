@@ -150,8 +150,6 @@ static KSCrashReportStoreCConfiguration g_reportStoreConfig;
 static KSCrashWillWriteReportCallback g_willWriteReportCallback;
 static KSCrashIsWritingReportCallback g_isWritingReportCallback;
 static KSCrashDidWriteReportCallback g_didWriteReportCallback;
-static KSCrashMonitorAPI g_plugins[KSC_MAX_PLUGINS];
-static int g_pluginCount = 0;
 
 // Run ID: a UUID generated once during kscrash_install(). In a normal app it is read-only after
 // that, so it stays safe to access from crash handlers. It lives in a named section so a crash
@@ -565,8 +563,6 @@ static bool isBuiltInMonitorTableID(const char *monitorID)
     return false;
 }
 
-static void uninstallPluginMonitors(void);
-
 /** Fills in why an install step failed.
  *
  * @param failure The install call's failure, or NULL when the caller keeps none.
@@ -617,11 +613,11 @@ static KSCrashInstallErrorCode failInstallWithLongPath(KSCrashInstallFailure *fa
 }
 
 // false when the plugin count exceeds the cap or the registry refuses one (an id already
-// registered, say): nothing stays registered then, and the install fails rather than
-// silently dropping the coverage the caller configured. `failure` receives why, and may be NULL.
+// registered, say): the install then fails rather than silently dropping the coverage the
+// caller configured, and takes back out what was registered. `failure` receives why, and may
+// be NULL. The registry keeps its own copy of each table, so nothing here holds on to them.
 static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count, KSCrashInstallFailure *failure)
 {
-    g_pluginCount = 0;
     if (apis == NULL || count <= 0) {
         return true;
     }
@@ -631,29 +627,14 @@ static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count, KSCrashInstall
         return false;
     }
     for (int i = 0; i < count; i++) {
-        g_plugins[i] = apis[i];
-        if (!kscm_addPluginMonitor(&g_plugins[i])) {
-            const char *id = g_plugins[i].monitorId != NULL ? g_plugins[i].monitorId(g_plugins[i].context) : NULL;
+        if (!kscm_addPluginMonitor(&apis[i])) {
+            const char *id = apis[i].monitorId != NULL ? apis[i].monitorId(apis[i].context) : NULL;
             KSLOG_ERROR("The registry refused plugin \"%s\"; failing the install", id != NULL ? id : "<unset>");
             failInstall(failure, KSCrashInstallErrorCouldNotRegisterPlugin, NULL, 0, id);
-            uninstallPluginMonitors();
             return false;
         }
-        g_pluginCount++;
     }
     return true;
-}
-
-// Undoes setPluginMonitors. The registry's entries hold copies of these tables,
-// whose context fields are unretained references owned by the caller: a failed
-// install releases them, so the entries must go before they dangle. Only a failed
-// install gets here, so asking each plugin for its id again costs a normal run nothing.
-static void uninstallPluginMonitors(void)
-{
-    for (int i = 0; i < g_pluginCount; i++) {
-        kscm_removeMonitor(g_plugins[i].monitorId(g_plugins[i].context));
-    }
-    g_pluginCount = 0;
 }
 
 static void setMonitors(KSCrashMonitorType monitorTypes)
@@ -664,25 +645,8 @@ static void setMonitors(KSCrashMonitorType monitorTypes)
 
     for (size_t i = 0; i < g_monitorMappingCount; i++) {
         KSCrashMonitorAPI *api = g_monitorMappings[i].getAPI();
-        if (api != NULL) {
-            if (effectiveMonitorTypes & g_monitorMappings[i].type) {
-                kscm_addBuiltInMonitor(api);
-            } else {
-                kscm_removeMonitor(api->monitorId(api->context));
-            }
-        }
-    }
-}
-
-// Disables and removes every monitor an install registered, so a failed install leaves nothing
-// running and nothing pointing at plugin objects its caller releases.
-static void uninstallMonitors(void)
-{
-    uninstallPluginMonitors();
-    for (size_t i = 0; i < g_monitorMappingCount; i++) {
-        KSCrashMonitorAPI *api = g_monitorMappings[i].getAPI();
-        if (api != NULL) {
-            kscm_removeMonitor(api->monitorId(api->context));
+        if (api != NULL && (effectiveMonitorTypes & g_monitorMappings[i].type)) {
+            kscm_addBuiltInMonitor(api);
         }
     }
 }
@@ -888,7 +852,10 @@ static KSCrashInstallErrorCode earlierInstallResult(void)
 static KSCrashInstallErrorCode finishInstall(KSCrashInstallErrorCode result, KSCrashInstallFailure failure)
 {
     if (result != KSCrashInstallErrorNone) {
-        uninstallMonitors();
+        // Nothing stays registered: the entries hold copies of the plugins' tables, whose
+        // contexts are objects the caller releases now that the install has failed. Nothing is
+        // running to stop, since no step can fail once the monitors are.
+        kscm_removeAllMonitors();
         failure.code = result;
         g_installFailure = failure;
         atomic_store(&g_installFailureCallCount, 1);
@@ -1389,40 +1356,6 @@ __attribute__((unused))  // For tests. Declared as extern in TestCase
 bool kscrash_testcode_setPluginMonitors(KSCrashMonitorAPI *apis, int count)
 {
     return setPluginMonitors(apis, count, NULL);
-}
-
-__attribute__((unused))  // For tests. Declared as extern in TestCase
-void kscrash_testcode_uninstallPluginMonitors(void)
-{
-    uninstallPluginMonitors();
-}
-
-// g_plugins records which tables this install registered, so a failed install
-// knows what to take back out. A test that registers its own plugins overwrites
-// that record; saving and restoring it keeps the record matching the live
-// install's entries.
-__attribute__((unused))  // For tests. Declared as extern in TestCase
-void *
-kscrash_testcode_savePluginMonitors(void)
-{
-    size_t size = sizeof(g_plugins) + sizeof(g_pluginCount);
-    char *saved = malloc(size);
-    if (saved != NULL) {
-        memcpy(saved, g_plugins, sizeof(g_plugins));
-        memcpy(saved + sizeof(g_plugins), &g_pluginCount, sizeof(g_pluginCount));
-    }
-    return saved;
-}
-
-__attribute__((unused))  // For tests. Declared as extern in TestCase
-void kscrash_testcode_restorePluginMonitors(void *saved)
-{
-    if (saved == NULL) {
-        return;
-    }
-    memcpy(g_plugins, saved, sizeof(g_plugins));
-    memcpy(&g_pluginCount, (char *)saved + sizeof(g_plugins), sizeof(g_pluginCount));
-    free(saved);
 }
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase

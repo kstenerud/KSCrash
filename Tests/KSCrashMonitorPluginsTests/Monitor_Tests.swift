@@ -25,6 +25,7 @@
 //
 
 import KSCrashRecordingCore
+import KSCrashTestTools
 import XCTest
 
 @testable import KSCrashMonitorPlugins
@@ -90,13 +91,13 @@ final class Monitor_Tests: XCTestCase {
     func testEachEnabledChangeIsNotifiedOnce() {
         let monitor = Monitor(TestMonitor.self)
         let api = monitor.api.pointee
-        XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
-        defer { kscm_removeMonitor(TestMonitor.id) }
+        XCTAssertTrue(monitortest_addPlugin(monitor.api))
+        defer { monitortest_remove(TestMonitor.id) }
 
         XCTAssertFalse(api.isEnabled(api.context))
-        kscm_setMonitorEnabled(TestMonitor.id, true)
-        kscm_setMonitorEnabled(TestMonitor.id, true)  // repeat: state unchanged, no second notification
-        kscm_setMonitorEnabled(TestMonitor.id, false)
+        monitortest_setEnabled(TestMonitor.id, true)
+        monitortest_setEnabled(TestMonitor.id, true)  // repeat: state unchanged, no second notification
+        monitortest_setEnabled(TestMonitor.id, false)
 
         XCTAssertEqual(monitor.monitor.enabledChanges, [true, false])
         XCTAssertFalse(api.isEnabled(api.context))
@@ -138,15 +139,15 @@ final class Monitor_Tests: XCTestCase {
     func testRemovedMonitorLeavesTheRegistryAndItsIDFree() {
         do {
             let monitor = Monitor(TestMonitor.self)
-            XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
+            XCTAssertTrue(monitortest_addPlugin(monitor.api))
             XCTAssertNotNil(kscm_getMonitor(TestMonitor.id))
-            kscm_removeMonitor(TestMonitor.id)
+            monitortest_remove(TestMonitor.id)
         }
         XCTAssertNil(kscm_getMonitor(TestMonitor.id))
         // The id is free again: a second bridge with the same id registers.
         let again = Monitor(TestMonitor.self)
-        XCTAssertTrue(kscm_addPluginMonitor(again.api))
-        kscm_removeMonitor(TestMonitor.id)
+        XCTAssertTrue(monitortest_addPlugin(again.api))
+        monitortest_remove(TestMonitor.id)
     }
 
     final class SectionMonitor: ReportSectionWriting {
@@ -302,13 +303,13 @@ final class Monitor_Tests: XCTestCase {
     func testAMonitorIsEnabledOnlyWhileItIsRunning() {
         // Enabled once it has finished starting, and no longer enabled once it starts stopping.
         let monitor = Monitor(TestMonitor.self)
-        XCTAssertTrue(kscm_addPluginMonitor(monitor.api))
-        defer { kscm_removeMonitor(TestMonitor.id) }
+        XCTAssertTrue(monitortest_addPlugin(monitor.api))
+        defer { monitortest_remove(TestMonitor.id) }
         XCTAssertFalse(monitor.isEnabled)
 
-        kscm_setMonitorEnabled(TestMonitor.id, true)
+        monitortest_setEnabled(TestMonitor.id, true)
         XCTAssertTrue(monitor.isEnabled)
-        kscm_setMonitorEnabled(TestMonitor.id, false)
+        monitortest_setEnabled(TestMonitor.id, false)
         XCTAssertFalse(monitor.isEnabled)
         XCTAssertEqual(monitor.monitor.enabledChanges, [true, false])
         XCTAssertEqual(monitor.monitor.systemStateDuringChanges, [false, false])
@@ -320,10 +321,10 @@ final class Monitor_Tests: XCTestCase {
         let copy = UnsafeMutablePointer<KSCrashMonitorAPI>.allocate(capacity: 1)
         copy.initialize(to: monitor.api.pointee)
         defer { copy.deallocate() }
-        XCTAssertTrue(kscm_addPluginMonitor(copy))
-        defer { kscm_removeMonitor(TestMonitor.id) }
+        XCTAssertTrue(monitortest_addPlugin(copy))
+        defer { monitortest_remove(TestMonitor.id) }
 
-        kscm_setMonitorEnabled(TestMonitor.id, true)
+        monitortest_setEnabled(TestMonitor.id, true)
         XCTAssertTrue(monitor.isEnabled)
     }
 
