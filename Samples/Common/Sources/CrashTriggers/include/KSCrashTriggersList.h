@@ -58,10 +58,13 @@ extern NSString *const KSCrashNSExceptionStacktraceFuncName;
     __PROCESS_TRIGGER(cpp, rethrowCaughtCppBackgroundThread, @"Rethrow C++ (background thread)")       \
     __PROCESS_TRIGGER(cpp, unhookedAfterCaughtCpp, @"Unhooked throw (after caught C++)")               \
     __PROCESS_TRIGGER(cpp, terminateAfterCaughtCpp, @"Terminate (after caught C++)")                   \
+    __PROCESS_TRIGGER(cpp, terminateInsideCatch, @"Terminate (inside catch)")                          \
     __PROCESS_TRIGGER(mach, badAccess, @"EXC_BAD_ACCESS (SIGSEGV)")                                    \
     __PROCESS_TRIGGER(mach, badAccessDeadbeef, @"EXC_BAD_ACCESS (0xDEADBEEF)")                         \
     __PROCESS_TRIGGER(mach, busError, @"EXC_BAD_ACCESS (SIGBUS)")                                      \
     __PROCESS_TRIGGER(mach, illegalInstruction, @"EXC_BAD_INSTRUCTION")                                \
+    __PROCESS_TRIGGER(mach, forbiddenExceptionBehavior, @"Forbidden exception port")                   \
+    __PROCESS_TRIGGER(mach, badAccessWithSignalsBlocked, @"EXC_BAD_ACCESS (signals blocked)")          \
     __PROCESS_TRIGGER(signal, abort, @"Abort")                                                         \
     __PROCESS_TRIGGER(signal, sigpipe, @"SIGPIPE")                                                     \
     __PROCESS_TRIGGER(user, nonfatal, @"Nonfatal")                                                     \
