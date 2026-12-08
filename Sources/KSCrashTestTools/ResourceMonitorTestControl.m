@@ -62,7 +62,7 @@ void resourcetest_disarm(void)
 bool resourcetest_read(const char *sidecarPath, ResourceTestSnapshot *outSnapshot)
 {
     KSCrash_ResourceData data = {};
-    if (ksresource_readSnapshotFromPath(sidecarPath, &data) != KSCrashSidecarReadOK) {
+    if (kssidecar_readResource(sidecarPath, &data) != KSCrashSidecarReadOK) {
         return false;
     }
     outSnapshot->batteryLevel = data.batteryLevel;

@@ -443,9 +443,9 @@ static void stubHandleHeldOpen(KSCrash_MonitorContext *context, KSCrash_ReportRe
 }
 
 /** The hang sidecar as it is on disk right now, or a zeroed one when it cannot be read. */
-static KSHangSidecar sidecarOnDisk(void)
+static KSCrash_HangData sidecarOnDisk(void)
 {
-    KSHangSidecar sidecar = { 0 };
+    KSCrash_HangData sidecar = { 0 };
     NSData *data = [NSData dataWithContentsOfFile:g_runSidecarPath];
     if (data.length >= sizeof(sidecar)) {
         memcpy(&sidecar, data.bytes, sizeof(sidecar));
@@ -469,10 +469,10 @@ static KSHangSidecar sidecarOnDisk(void)
     api->setEnabled(true, NULL);
 
     XCTAssertTrue([g_reportWriteStarted waitForTimeInterval:5]);
-    XCTAssertEqual(sidecarOnDisk().magic, KSHANG_SIDECAR_MAGIC);
+    XCTAssertEqual(sidecarOnDisk().header.magic, KSHANG_MAGIC);
     XCTAssertFalse(sidecarOnDisk().recovered, @"the hang is still in progress");
     letMainThreadGoIdle();
-    KSHangSidecar whileTheReportIsWritten = sidecarOnDisk();
+    KSCrash_HangData whileTheReportIsWritten = sidecarOnDisk();
     [g_mayFinishTheReport signal];
 
     XCTAssertTrue(waitIdleForRecordedChange(KSHangChangeTypeEnded, 5));
@@ -481,7 +481,7 @@ static KSHangSidecar sidecarOnDisk(void)
     g_reportWriteStarted = nil;
     g_mayFinishTheReport = nil;
 
-    XCTAssertEqual(whileTheReportIsWritten.magic, KSHANG_SIDECAR_MAGIC);
+    XCTAssertEqual(whileTheReportIsWritten.header.magic, KSHANG_MAGIC);
     XCTAssertTrue(whileTheReportIsWritten.recovered, @"the ended hang still read as in progress");
     XCTAssertGreaterThan(whileTheReportIsWritten.endTimestamp, whileTheReportIsWritten.startTimestamp);
 }
@@ -994,7 +994,7 @@ extern void ksapp_testcode_setHasBeenActive(bool hasBeenActive);
 }
 
 /** The sidecar of the hang the watchdog starts once enabled, read once it has started. */
-static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
+static KSCrash_HangData sidecarOfTheHangStartedOnEnable(void)
 {
     KSSempahore *waiter = [KSSempahore withValue:0];
     HangCapture capture = { .waiter = waiter };
@@ -1003,7 +1003,7 @@ static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
     BOOL started = [waiter waitForTimeInterval:5];
     kshang_setHangEventCallback(previous);
     g_hangCapture = NULL;
-    return started ? sidecarOnDisk() : (KSHangSidecar) { 0 };
+    return started ? sidecarOnDisk() : (KSCrash_HangData) { 0 };
 }
 
 - (void)testAHangThatMakesTheAppActiveStartedDuringStartup
@@ -1018,8 +1018,8 @@ static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
     api->setEnabled(true, NULL);
     ksapp_testcode_publishTransitionState(KSCrashAppTransitionStateActive);
 
-    KSHangSidecar sidecar = sidecarOfTheHangStartedOnEnable();
-    XCTAssertEqual(sidecar.magic, KSHANG_SIDECAR_MAGIC);
+    KSCrash_HangData sidecar = sidecarOfTheHangStartedOnEnable();
+    XCTAssertEqual(sidecar.header.magic, KSHANG_MAGIC);
     XCTAssertTrue(sidecar.duringStartup);
     XCTAssertEqual(sidecar.startTransitionState, KSCrashAppTransitionStateLaunching);
 }
@@ -1032,8 +1032,8 @@ static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
     api->init(&callbacks, NULL);
     api->setEnabled(true, NULL);
 
-    KSHangSidecar sidecar = sidecarOfTheHangStartedOnEnable();
-    XCTAssertEqual(sidecar.magic, KSHANG_SIDECAR_MAGIC);
+    KSCrash_HangData sidecar = sidecarOfTheHangStartedOnEnable();
+    XCTAssertEqual(sidecar.header.magic, KSHANG_MAGIC);
     XCTAssertFalse(sidecar.duringStartup);
     XCTAssertEqual(sidecar.startTransitionState, KSCrashAppTransitionStateActive);
 }
