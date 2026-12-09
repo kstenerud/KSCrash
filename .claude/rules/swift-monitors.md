@@ -11,8 +11,9 @@ monitor-base refactor.
 
 **Access level**: the layer lives in its own target, `KSCrashMonitorPlugins` (product
 `MonitorPlugins`), and its developer-facing types are Swift `public`. Conformers today: the
-corpse monitor and MetricKit (`KSCrashMonitors`) and the profiler's internal `ProfileMonitor`
-(`KSCrashProfiler`); third parties conform via the public surface below.
+corpse monitor and MetricKit (`KSCrashMonitors`), `UIMonitor`, `DiskMonitor` and `BootMonitor`
+(each in its own module), and the profiler's internal `ProfileMonitor` (`KSCrashProfiler`);
+third parties conform via the public surface below.
 
 ## The developer surface
 
@@ -226,6 +227,8 @@ into another's.
 |---|---|
 | Corpse (CrashReportExtension) | Born on this layer |
 | UI (`UIMonitor`) | Born on this layer; reads UIKit on the main thread |
+| Disk (`DiskMonitor`) | Ported: its event-time free-storage refresh is a C function handed over as `unsafeCallbacks.willHandleEvent` |
+| Boot (`BootMonitor`) | Ported: records the boot time in `allMonitorsDidInstall()` |
 | MetricKit | Ported: `MetricKitMonitor: CrashMonitor` (writes no section and does not stitch, so both its C hooks stay NULL), registered via `MetricKitMonitor.plugin(.init())` (it has a real `Configuration`) |
 | Profiler | Ported: internal `ProfileMonitor: ReportSectionWriting` (id "profile", the report wire format), self-registering `shared` bridge |
 

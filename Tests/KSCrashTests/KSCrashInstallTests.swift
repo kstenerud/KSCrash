@@ -176,6 +176,23 @@ final class KSCrashInstallTests: XCTestCase {
         XCTAssertNil(seen, "install is not finished while plugins enable")
     }
 
+    // A bridge copies the pipeline's callbacks when it is added, so they have to be complete by
+    // then, the sidecar path functions included.
+    func test_aPluginRegisteredThroughInstall_isGivenItsSidecarPaths() throws {
+        try TestInstall.ensure()
+        let host = TestInstall.hostProbe.monitor.host
+        let id = TestInstall.HostProbe.id
+
+        let run = try XCTUnwrap(host.runSidecarURL())
+        XCTAssertTrue(run.path.hasPrefix(TestInstall.base.path), run.path)
+        XCTAssertTrue(run.path.contains(id), run.path)
+
+        let named = try XCTUnwrap(host.reportSidecarURL(name: "probe", extension: "bin"))
+        XCTAssertTrue(named.path.hasPrefix(TestInstall.base.path), named.path)
+        XCTAssertTrue(named.path.contains(id), named.path)
+        XCTAssertEqual(named.lastPathComponent, "probe.bin")
+    }
+
     func test_installedPlugin_returnsTheRegisteredOne() {
         XCTAssertTrue(KSCrash.shared.installedPlugin(TestInstall.Plugin.self) === TestInstall.plugin)
         XCTAssertNil(KSCrash.shared.installedPlugin(NeverRegistered.self))

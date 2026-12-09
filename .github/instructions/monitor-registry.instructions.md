@@ -85,6 +85,18 @@ them. When a decision changes or a new one is made, it is recorded here.
   only gets them by being added. Rejected: reading the monitor's own table, as
   before, which was the last place the system took a monitor's word about
   itself after the add.
+- **The callbacks are complete before any monitor is added**
+  ([#1036](https://github.com/kstenerud/KSCrash/issues/1036)). A monitor is
+  handed the pipeline's callbacks once, in `init`, when it is added, and it
+  may keep a copy: the built-ins and the Swift bridge all do. So the install
+  sets the sidecar path functions before it adds the built-ins and the
+  plugins, and nothing is set on the callbacks after that. A monitor can only
+  be added by the install, so no copy is made earlier. Rejected: handing out a
+  pointer in place of a copy, or the system keeping the callbacks and the
+  table losing `init`. Both guard against an add before install, which cannot
+  happen, and the test tools use `init` to hand one monitor stub path
+  functions of its own. The corpse-reporting install sets none of the path
+  functions, on purpose: it has no sidecars.
 - **Entries live by value in static memory, with no lock and no heap.** An entry
   is claimed with a CAS on its `state`, filled in, and only then marked live; a
   reader trusts only a live entry. Nothing in an entry points into the monitor's
@@ -280,6 +292,9 @@ them. When a decision changes or a new one is made, it is recorded here.
   timer can fire once more after it is cancelled. The Watchdog keeps its own
   logic for finishing a hang (see the watchdog decisions). The rest hold
   nothing: their hooks are the only code that touched the old flag.
+  DiskMonitor has a timer too and holds nothing: a fire that is already
+  running when the timer is cancelled only records the disk sizes once more,
+  which is safe at any time.
 - **A crash monitor's handler is never taken out to stop the monitor**
   ([#698](https://github.com/kstenerud/KSCrash/pull/698): "Disabling a monitor
   NEVER uninstalls it. The handler remains, and no-ops when disabled."). Taking
@@ -296,14 +311,31 @@ them. When a decision changes or a new one is made, it is recorded here.
   install pass still leaves out monitors declaring `KSCrashMonitorFlagPlugin`,
   read from the stored flags, so that behaviour did not change with the kind.
 
-## Decided for later
-
-- **DiskMonitor and BootMonitor move onto the monitor layer** ([#1048](https://github.com/kstenerud/KSCrash/issues/1048)),
-  keeping `DiskMonitor.plugin()` and `BootMonitor.plugin()` and their ids.
-  DiskMonitor's free-storage refresh at event time stays its own C function
+- **DiskMonitor and BootMonitor are `CrashMonitor` types on the Swift monitor
+  layer** ([#1048](https://github.com/kstenerud/KSCrash/issues/1048)), the
+  same shape as `UIMonitor`: `DiskMonitor.plugin()` and `BootMonitor.plugin()`
+  come from the protocol, and the ids are unchanged. DiskMonitor's
+  free-storage refresh at event time stays its own C function
   (`kscm_system_refreshFreeStorageAtEvent`), handed over as
   `unsafeCallbacks.willHandleEvent`. BootMonitor records the boot time in
-  `allMonitorsDidInstall`.
+  `allMonitorsDidInstall`. No shipped monitor writes its own C table from
+  Swift any more.
+- **`SidecarMetadataMonitorPlugin` is gone.** It was the base DiskMonitor and
+  BootMonitor were first built on (a key-value sidecar of their own, recorded
+  on a timer and stitched into the report's `system` section), and both left
+  it within days for the System sidecar. Nothing used it after that. It was a
+  second way to write a Swift monitor, outside the monitor layer, and it could
+  only write into `system`, which is KSCrash's own section. With it gone, the
+  only Swift code that fills in a C monitor table is the layer's bridge.
+
+## Decided for later
+
+- **Whether a plugin gets a metadata store of its own is an open discussion**
+  ([#1076](https://github.com/kstenerud/KSCrash/issues/1076)): the plugin
+  would only write keys and values, and KSCrash would stitch them into reports
+  at delivery, scoped to the run or to a report. Today a plugin outside
+  KSCrash cannot open a `SidecarMetadata` store (`creating(at:)` is `package`,
+  `reading(at:)` internal), so it writes its own file and its own stitch.
 - **Writing a report is its own capability of KSCrash, separate from
   monitors.** A monitor is a detector: chosen at install, fixed for the run,
   hooked into the process. Writing a report needs no monitor and no
