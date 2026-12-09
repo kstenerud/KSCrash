@@ -47,17 +47,13 @@ extern "C" {
 #define KSCRASH_MONITOR_ID_MAX_LENGTH 64
 
 /** Every callback the core invokes without a NULL check, as one list shared by
- * kscma_hasRequiredCallbacks and the registry's registration asserts.
- * notifyPostMonitorsEnabled and addContextualInfoToEvent are deliberately absent:
- * they are NULL-checked at their call sites.
+ * kscma_hasRequiredCallbacks and the registry's registration asserts. Every other
+ * callback may be NULL.
  */
 #define KSCRASH_MONITOR_REQUIRED_CALLBACKS(X) \
     X(init)                                   \
     X(monitorId)                              \
-    X(monitorFlags)                           \
-    X(setEnabled)                             \
-    X(isEnabled)                              \
-    X(notifyPostSystemEnable)
+    X(monitorFlags)
 
 /** Scope of a sidecar file being stitched into a report. */
 typedef CF_CLOSED_ENUM(int, KSCrashSidecarScope) {
@@ -113,7 +109,7 @@ typedef struct KSCrashMonitorAPI {
 
     /**
      * Initialize the monitor.
-     * The monitor MUST NOT install or activate anything! This is merely to configure things for when it activates.
+     * The monitor MUST NOT start anything here: this only hands it what it needs for when it is installed.
      * @param callbacks The callbacks that the monitor may call when reporting an exception.
      * @param context The monitor's opaque context pointer.
      */
@@ -125,25 +121,36 @@ typedef struct KSCrashMonitorAPI {
     /** Returns the flags describing this monitor's capabilities and requirements. */
     KSCrashMonitorFlag (*monitorFlags)(void *context);
 
-    /** Enables or disables this monitor. */
-    void (*setEnabled)(bool isEnabled, void *context);
+    /** Starts the monitor's work. The system calls it once, when it installs its monitors.
+     *
+     *  Return true when the monitor is running. Return false when it could not start; it must
+     *  then have left itself stopped, and onUninstall is not called for it. A monitor that
+     *  returned true is running until onUninstall. A monitor never needs to ask whether it is
+     *  running: it is, from a true return here until onUninstall.
+     *
+     *  May be NULL for a monitor with nothing to start, which then counts as running. */
+    bool (*onInstall)(void *context);
 
-    /** Returns whether this monitor is currently enabled. */
-    bool (*isEnabled)(void *context);
+    /** Stops the monitor's work. In an app the system calls it only for a monitor declaring
+     *  KSCrashMonitorFlagAsyncSafe, from inside a crash handler, and when an install that
+     *  failed takes back what it started. The call from a crash handler is made whatever
+     *  state the monitor is in, including part way through its onInstall. May be NULL. */
+    void (*onUninstall)(void *context);
 
     /** Called to allow the monitor to add contextual information to an event context. Runs for
-     *  every event while the monitor is enabled, inside the crash handler when the event has
+     *  every event while the monitor is running, inside the crash handler when the event has
      *  one, so it must be async-signal-safe. May be NULL. */
     void (*addContextualInfoToEvent)(KSCrash_MonitorContext *eventContext, void *context);
 
-    /** Called after all monitors have been enabled but before RunContext
-     *  reads sidecars.  Use this to populate current-run sidecar data that
-     *  RunContext needs for its analysis (e.g. boot time, disc space). */
-    void (*notifyPostMonitorsEnabled)(void *context);
+    /** Called once every monitor has been installed, before the run context is set up. Use
+     *  this to record current-run data the run context needs (e.g. boot time, disc space).
+     *  Only called for a monitor that is running. May be NULL. */
+    void (*notifyAllMonitorsInstalled)(void *context);
 
-    /** Called after RunContext has been initialized with previous-run data.
-     *  Use this to act on the termination reason (e.g. inject a report). */
-    void (*notifyPostSystemEnable)(void *context);
+    /** Called once the run context holds the previous run's data. Use this to act on it
+     *  (e.g. inject a report for how the previous run ended). Only called for a monitor that
+     *  is running, and never in an install that has no run context. May be NULL. */
+    void (*notifyRunContextReady)(void *context);
 
     /**
      * Called during report writing to allow the monitor to write custom data to its section.

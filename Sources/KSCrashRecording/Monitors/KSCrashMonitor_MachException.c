@@ -177,14 +177,18 @@ typedef struct {
 // ============================================================================
 
 static struct {
-    _Atomic(KSCM_InstalledState) installedState;
-    atomic_bool isEnabled;
+    _Atomic(KSCM_HandlerState) handlerState;
+    atomic_bool isRunning;
     ExceptionContext contexts[kContextCount];
     KSCrash_ExceptionHandlerCallbacks callbacks;
     int currentRestorePoint;
 } g_state;
 
-static bool isEnabled(__unused void *context) { return g_state.isEnabled && g_state.installedState == KSCM_Installed; }
+/** Whether this monitor deals with what reaches its handler. Once in place the handler is
+ *  never taken out to stop the monitor, since that would cut off whoever is chained behind
+ *  it, so it checks this and passes the event on when the monitor is not running.
+ */
+static bool isRunning(void) { return g_state.isRunning && g_state.handlerState == KSCM_HandlerSet; }
 
 // ============================================================================
 #pragma mark - Utility -
@@ -441,7 +445,7 @@ static void *exceptionHandlerThreadMain(void *data)
     // We start by restoring the ports for the next level exception handler
     // in case we crash while handling this exception.
 
-    if (isEnabled(NULL)) {
+    if (isRunning()) {
         if (restoreNextLevelExceptionPorts(ctx)) {
             KSLOG_DEBUG("Thread %s: Handling mach exception %x", ctx->threadName, exc);
             ctx->isHandlingException = true;
@@ -456,7 +460,7 @@ static void *exceptionHandlerThreadMain(void *data)
     // Regardless of whether we managed to deal with the exception or not,
     // we restore the original handlers and then send a suitable mach reply.
     KSLOG_DEBUG("Thread %s: Restoring original exception ports", ctx->threadName);
-    g_state.installedState = KSCM_Uninstalled;
+    g_state.handlerState = KSCM_HandlerRestored;
     restoreOriginalExceptionPorts();
     KSLOG_DEBUG("Thread %s: Replying to exception message", ctx->threadName);
     sendExceptionReply(ctx, canCurrentPortsHandleException(exc));
@@ -515,21 +519,21 @@ static bool startNewExceptionHandler(int contextIndex, const char *threadName)
     return true;
 
 onFailure:
-    g_state.installedState = KSCM_FailedInstall;
+    g_state.handlerState = KSCM_HandlerFailed;
     deallocExceptionHandler(ctx);
     return false;
 }
 
-static void install(void)
+static void setHandler(void)
 {
-    KSCM_InstalledState expectedState = KSCM_NotInstalled;
-    if (!atomic_compare_exchange_strong(&g_state.installedState, &expectedState, KSCM_Installed)) {
+    KSCM_HandlerState expectedState = KSCM_HandlerNotSet;
+    if (!atomic_compare_exchange_strong(&g_state.handlerState, &expectedState, KSCM_HandlerSet)) {
         return;
     }
 
     if (!saveExceptionPortsRestorePoint(kContextIdxSystem)) {
-        KSLOG_ERROR("Could not save the original mach exception ports. Disabling the mach exception handler.");
-        g_state.installedState = KSCM_FailedInstall;
+        KSLOG_ERROR("Could not save the original mach exception ports. The mach exception handler is not set.");
+        g_state.handlerState = KSCM_HandlerFailed;
         return;
     }
 
@@ -554,17 +558,23 @@ static KSCrashMonitorFlag monitorFlags(__unused void *context)
     return KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagDebuggerUnsafe;
 }
 
-static void setEnabled(bool enabled, __unused void *context)
+static bool onInstall(__unused void *context)
 {
-    bool expectedState = !enabled;
-    if (!atomic_compare_exchange_strong(&g_state.isEnabled, &expectedState, enabled)) {
-        // We were already in the expected state
-        return;
+    // Running before the handler goes in, so the handler deals with an event from its first
+    // moment in place.
+    g_state.isRunning = true;
+    setHandler();
+    if (g_state.handlerState != KSCM_HandlerSet) {
+        g_state.isRunning = false;
+        return false;
     }
+    return true;
+}
 
-    if (enabled) {
-        install();
-    }
+static void onUninstall(__unused void *context)
+{
+    // The handler stays in place and passes on what reaches it.
+    g_state.isRunning = false;
 }
 
 static void addContextualInfoToEvent(__unused struct KSCrash_MonitorContext *eventContext, __unused void *context) {}
@@ -584,8 +594,8 @@ KSCrashMonitorAPI *kscm_machexception_getAPI(void)
         api.init = init;
         api.monitorId = monitorId;
         api.monitorFlags = monitorFlags;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
         api.addContextualInfoToEvent = addContextualInfoToEvent;
 #endif
     }

@@ -42,13 +42,13 @@ extern "C" {
 
 /** Record the device's boot time (seconds since epoch) for this run.
  *  Termination classification compares it across runs to detect reboots.
- *  Call before monitors finish enabling; the boot monitor plugin does this.
+ *  Call before the monitors finish installing; the boot monitor plugin does this.
  *  No effect before install.
  */
 void kscm_system_setBootTime(int64_t bootTimestamp);
 
 /** Record the device's total and free storage (bytes) for this run.
- *  The disk monitor plugin records at enable and on each poll.
+ *  The disk monitor plugin records at install and on each poll.
  *  No effect before install.
  */
 void kscm_system_setDiscSpace(uint64_t storageSize, uint64_t freeStorageSize);

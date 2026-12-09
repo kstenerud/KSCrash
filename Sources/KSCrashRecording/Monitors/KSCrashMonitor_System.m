@@ -69,8 +69,6 @@ static KSCrash_SystemData *g_systemData = NULL;
 static KSSpinLock g_systemDataLock = KSSPINLOCK_INIT;
 static KSCrash_ExceptionHandlerCallbacks g_callbacks = { 0 };
 
-static atomic_bool g_isEnabled = false;
-
 // ============================================================================
 #pragma mark - Utility -
 // ============================================================================
@@ -552,30 +550,22 @@ static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused v
     g_callbacks = *callbacks;
 }
 
-static void setEnabled(bool isEnabled, __unused void *context)
+static bool onInstall(__unused void *context)
 {
-    bool expectEnabled = !isEnabled;
-    if (!atomic_compare_exchange_strong(&g_isEnabled, &expectEnabled, isEnabled)) {
-        return;
-    }
-
-    if (isEnabled) {
-        initialize();
-        if (g_systemData == NULL) {
-            atomic_store(&g_isEnabled, false);
-        }
-    } else {
-        ks_spinlock_lock(&g_systemDataLock);
-        KSCrash_SystemData *old = g_systemData;
-        g_systemData = NULL;
-        ks_spinlock_unlock(&g_systemDataLock);
-        if (old) {
-            ksfu_munmap(old, sizeof(KSCrash_SystemData));
-        }
-    }
+    initialize();
+    return g_systemData != NULL;
 }
 
-static bool isEnabled_func(__unused void *context) { return g_isEnabled; }
+static void onUninstall(__unused void *context)
+{
+    ks_spinlock_lock(&g_systemDataLock);
+    KSCrash_SystemData *old = g_systemData;
+    g_systemData = NULL;
+    ks_spinlock_unlock(&g_systemDataLock);
+    if (old) {
+        ksfu_munmap(old, sizeof(KSCrash_SystemData));
+    }
+}
 
 static void addContextualInfoToEvent(__unused KSCrash_MonitorContext *eventContext, __unused void *context)
 {
@@ -663,8 +653,8 @@ KSCrashMonitorAPI *kscm_system_getAPI(void)
     if (kscma_initAPI(&api)) {
         api.init = monitorInit;
         api.monitorId = monitorId;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled_func;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
         api.addContextualInfoToEvent = addContextualInfoToEvent;
         api.createStitchedReport = kscm_system_createStitchedReport;
         api.priority = KSCrashStitchPrioritySystem;

@@ -41,11 +41,9 @@
 - (void)testInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_zombie_getAPI();
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
 
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    api->onUninstall(NULL);
 }
 
 - (void)testMonitorId
@@ -58,7 +56,7 @@
 - (void)testClassNameNullForNullInput
 {
     KSCrashMonitorAPI *api = kscm_zombie_getAPI();
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     const char *name = kszombie_className(NULL);
     XCTAssertTrue(name == NULL);
@@ -67,7 +65,7 @@
 - (void)testClassNameAfterDealloc
 {
     KSCrashMonitorAPI *api = kscm_zombie_getAPI();
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     const void *ptr;
     @autoreleasepool {
@@ -85,7 +83,7 @@
 - (void)testClassNameForUnknownPointer
 {
     KSCrashMonitorAPI *api = kscm_zombie_getAPI();
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     // An arbitrary pointer that was never deallocated through the zombie cache
     const void *fakePtr = (const void *)0xDEADBEEF;
@@ -93,16 +91,15 @@
     XCTAssertTrue(name == NULL);
 }
 
-- (void)testDisableAndReenableDoesNotRecurse
+- (void)testUninstallAndReinstallDoesNotRecurse
 {
     KSCrashMonitorAPI *api = kscm_zombie_getAPI();
 
     // Enable, disable, re-enable. If the original dealloc IMP was overwritten
     // with the handler itself, dealloc would recurse and blow the stack.
-    api->setEnabled(true, NULL);
-    api->setEnabled(false, NULL);
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    api->onInstall(NULL);
+    api->onUninstall(NULL);
+    XCTAssertTrue(api->onInstall(NULL));
 
     const void *ptr;
     @autoreleasepool {

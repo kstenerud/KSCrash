@@ -151,12 +151,13 @@ final class InstallConfigurationTests: XCTestCase {
     func test_validate_requiresEveryCallbackTheCoreInvokes() {
         var config = InstallConfiguration(namespace: "Ns")
         let plugin = CountedPlugin(0)
-        plugin.api.pointee.notifyPostSystemEnable = nil
+        let flags = plugin.api.pointee.monitorFlags
+        plugin.api.pointee.monitorFlags = nil
         config.plugins = [plugin]
         XCTAssertThrowsError(try config.validate(), "a hole the core would call must fail validation") { error in
             guard case .invalidConfiguration? = error as? InstallError else { return XCTFail("\(error)") }
         }
-        plugin.api.pointee.notifyPostSystemEnable = { _ in }
+        plugin.api.pointee.monitorFlags = flags
         // The event hook is optional; the core skips a plugin without one.
         plugin.api.pointee.addContextualInfoToEvent = nil
         XCTAssertNoThrow(try config.validate())

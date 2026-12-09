@@ -26,7 +26,7 @@
 
 import KSCrashRecording
 
-/// The crash detectors an install enables. The infrastructure monitors and
+/// The crash detectors an install installs. The infrastructure monitors and
 /// user-reported exceptions are always on and are not part of the set.
 public struct Monitors: OptionSet, Sendable, Hashable {
     public let rawValue: UInt

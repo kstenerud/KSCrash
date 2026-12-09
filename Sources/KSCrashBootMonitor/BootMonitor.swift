@@ -43,7 +43,6 @@ final class BootMonitorPlugin: MonitorPlugin, @unchecked Sendable {
     // pointer across threads is safe even though the type is not Sendable.
     nonisolated(unsafe) private static let monitorID: UnsafePointer<CChar> = UnsafePointer(strdup("BootTime")!)
     let api: UnsafeMutablePointer<KSCrashMonitorAPI>
-    private let enabled = AtomicFlag()
 
     init() {
         api = .allocate(capacity: 1)
@@ -53,15 +52,9 @@ final class BootMonitorPlugin: MonitorPlugin, @unchecked Sendable {
         kscma_initAPI(api)
         api.pointee.monitorId = { _ in BootMonitorPlugin.monitorID }
         api.pointee.monitorFlags = { _ in MonitorFlags.plugin }
-        api.pointee.setEnabled = { enabled, context in
-            context.map { BootMonitorPlugin.from($0).enabled.value = enabled }
-        }
-        api.pointee.isEnabled = { context in
-            context.map { BootMonitorPlugin.from($0).enabled.value } ?? false
-        }
         // Step 2 of the install sequence, before RunContext init: reboot
         // detection compares this run's boot time against the previous run's.
-        api.pointee.notifyPostMonitorsEnabled = { _ in
+        api.pointee.notifyAllMonitorsInstalled = { _ in
             let value = kssysctl_timevalForName("kern.boottime")
             if value.tv_sec > 0 {
                 kscm_system_setBootTime(Int64(value.tv_sec))

@@ -310,7 +310,7 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
     private func enable(_ plugin: any MonitorPlugin) {
         let api = plugin.api.pointee
         api.`init`(&testCallbacks, api.context)
-        api.setEnabled(true, api.context)
+        _ = api.onInstall(api.context)
     }
 
     /// Raw engine read, independent of the typed store under test.
@@ -352,10 +352,8 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
             as (@convention(c) (UnsafeMutablePointer<KSCrash_MonitorContext>?, UnsafeMutableRawPointer?) -> Void)?
         XCTAssertEqual(hook, unsafeBitCast(refresh, to: UnsafeRawPointer?.self))
 
-        enable(plugin)
-        XCTAssertTrue(plugin.api.pointee.isEnabled(plugin.api.pointee.context))
-        plugin.api.pointee.setEnabled(false, plugin.api.pointee.context)
-        XCTAssertFalse(plugin.api.pointee.isEnabled(plugin.api.pointee.context))
+        XCTAssertTrue(plugin.api.pointee.onInstall(plugin.api.pointee.context))
+        plugin.api.pointee.onUninstall(plugin.api.pointee.context)
     }
 
     /// A scratch plugin on the base, standing in for a third-party recorder:
@@ -378,13 +376,11 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
         XCTAssertEqual(String(cString: plugin.api.pointee.monitorId(plugin.api.pointee.context)!), "BootTime")
         // The value lands in the System sidecar via kscm_system_setBootTime
         // and SystemStitch delivers it; both are covered by the System
-        // monitor tests. The plugin's own surface is enablement and the
-        // post-monitors-enabled recording hook.
-        enable(plugin)
-        XCTAssertTrue(plugin.api.pointee.isEnabled(plugin.api.pointee.context))
-        plugin.api.pointee.notifyPostMonitorsEnabled?(plugin.api.pointee.context)
-        plugin.api.pointee.setEnabled(false, plugin.api.pointee.context)
-        XCTAssertFalse(plugin.api.pointee.isEnabled(plugin.api.pointee.context))
+        // monitor tests. The plugin's own surface is the all-monitors-installed
+        // recording hook.
+        XCTAssertNil(plugin.api.pointee.onInstall, "it has nothing to start")
+        XCTAssertNil(plugin.api.pointee.onUninstall)
+        plugin.api.pointee.notifyAllMonitorsInstalled?(plugin.api.pointee.context)
     }
 
     func test_basePlugin_recordsTheKey_andStitchesIt() throws {

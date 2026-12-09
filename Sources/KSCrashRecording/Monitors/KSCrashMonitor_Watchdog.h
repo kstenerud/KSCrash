@@ -85,7 +85,7 @@ KSCrashMonitorAPI *kscm_watchdog_getAPI(void);
  * When true, they are preserved as non-fatal reports with duration and
  * stack trace information.
  *
- * Must be called before the monitor is enabled.
+ * Must be called before the monitor is installed.
  */
 void kscm_watchdog_setReportsHangs(bool enabled);
 

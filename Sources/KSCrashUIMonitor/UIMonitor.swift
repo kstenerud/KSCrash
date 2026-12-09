@@ -61,22 +61,31 @@ public final class UIMonitor: CrashMonitor, @unchecked Sendable {
     }
 
     // Install runs on any thread, and UIKit is read on the main thread. On the main thread the
-    // values are recorded before enabling returns; from another thread they land on the main
+    // values are recorded before install returns; from another thread they land on the main
     // queue's next turn, and a report written before then goes without them.
-    public func enabledDidChange(_ isEnabled: Bool) {
+    public func install() -> Bool {
+        applyOnMain(running: true)
+        return true
+    }
+
+    public func uninstall() {
+        applyOnMain(running: false)
+    }
+
+    private func applyOnMain(running: Bool) {
         if Thread.isMainThread {
-            MainActor.assumeIsolated { apply(isEnabled) }
+            MainActor.assumeIsolated { apply(running: running) }
         } else {
             // Weak: the host reaches the bridge unowned, and a pass that outlives the bridge has
             // nothing left to apply.
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated { self?.apply(isEnabled) }
+                MainActor.assumeIsolated { self?.apply(running: running) }
             }
         }
     }
 
-    @MainActor private func apply(_ isEnabled: Bool) {
-        if isEnabled {
+    @MainActor private func apply(running: Bool) {
+        if running {
             guard observers == nil else { return }
             observers = Self.start()
             #if os(iOS) || os(tvOS) || os(visionOS)
