@@ -125,7 +125,7 @@
 //   4. If the process ends while a hang is active (a crash, SIGTERM, a normal
 //      exit, a watchdog kill), the sidecar stays, and so does the report unless
 //      hang reporting is off and a fatal event or a normal exit ended the
-//      process (addContextualInfoToEvent, removeUnreportedHangAtExit).  The stitch decides at delivery whether the
+//      process (willHandleEvent, removeUnreportedHangAtExit).  The stitch decides at delivery whether the
 //      hang was the cause of death.
 //
 // A hang follows the settings it started with. The hang-reporting setting is
@@ -583,7 +583,7 @@ static void postStopAfterHang(KSHangMonitor *monitor);
 
 // Runs on the watchdog thread, handed the hang's end by the main thread
 // (mainRunLoopActivity). The hang stays active until its record is closed, so a
-// fatal event meanwhile still finds its report (addContextualInfoToEvent).
+// fatal event meanwhile still finds its report (willHandleEvent).
 static void finishHang(KSHangMonitor *monitor, uint64_t endTimestamp, task_role_t endRole, uint8_t endTransitionState)
 {
     os_unfair_lock_lock(&monitor->lock);
@@ -1090,7 +1090,7 @@ static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused v
  * This runs in the crash handler, so it takes no lock. unlink() is
  * async-signal-safe. A path not attached yet means no report is removed.
  */
-static void addContextualInfoToEvent(struct KSCrash_MonitorContext *eventContext, __unused void *context)
+static void willHandleEvent(struct KSCrash_MonitorContext *eventContext, __unused void *context)
 {
     if (!kscexc_isLocallyFatal(eventContext->requirements)) {
         return;
@@ -1105,7 +1105,7 @@ static void addContextualInfoToEvent(struct KSCrash_MonitorContext *eventContext
 }
 
 // Registered once, the first time the monitor is installed. A normal exit is not a
-// fatal event, so addContextualInfoToEvent never sees it, and the main thread does
+// fatal event, so willHandleEvent never sees it, and the main thread does
 // not go idle again to end the hang. With hang reporting off, a hang still in
 // progress at exit did not end the process either: its report goes, exactly as for
 // a fatal event, and the sidecar and the lifecycle's flag stay. Runs on the exiting
@@ -1199,7 +1199,7 @@ KSCrashMonitorAPI *kscm_watchdog_getAPI(void)
         .init = monitorInit,
         .onInstall = onInstall,
         .onUninstall = onUninstall,
-        .addContextualInfoToEvent = addContextualInfoToEvent,
+        .willHandleEvent = willHandleEvent,
         .createStitchedReport = kscm_watchdog_createStitchedReport,
     };
     return &api;

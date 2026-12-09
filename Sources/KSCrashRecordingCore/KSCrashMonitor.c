@@ -432,7 +432,7 @@ static void handleException(struct KSCrash_MonitorContext *ctx, KSCrash_ReportRe
 
     // Allow all monitors a chance to add contextual info to the event.
     // The monitors will decide what they can do based on ctx->requirements.
-    kscmr_addContextualInfoToEvent(&g_state.monitors, ctx);
+    kscmr_willHandleEvent(&g_state.monitors, ctx);
 
     KSCrash_ReportResult localResult = { 0 };
     if (g_state.onExceptionEventWithResult) {

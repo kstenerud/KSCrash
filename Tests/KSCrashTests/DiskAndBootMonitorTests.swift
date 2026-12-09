@@ -53,7 +53,7 @@ final class DiskAndBootMonitorTests: XCTestCase {
             kscm_system_refreshFreeStorageAtEvent
             as (@convention(c) (UnsafeMutablePointer<KSCrash_MonitorContext>?, UnsafeMutableRawPointer?) -> Void)?
         withTable(of: DiskMonitor.plugin()) { api in
-            let hook = unsafeBitCast(api.addContextualInfoToEvent, to: UnsafeRawPointer?.self)
+            let hook = unsafeBitCast(api.willHandleEvent, to: UnsafeRawPointer?.self)
             XCTAssertNotNil(hook)
             XCTAssertEqual(hook, unsafeBitCast(refresh, to: UnsafeRawPointer?.self))
         }
@@ -75,7 +75,7 @@ final class DiskAndBootMonitorTests: XCTestCase {
 
     func test_bootMonitor_runsNothingInTheCrashHandler() {
         withTable(of: BootMonitor.plugin()) { api in
-            XCTAssertNil(api.addContextualInfoToEvent)
+            XCTAssertNil(api.willHandleEvent)
         }
     }
 

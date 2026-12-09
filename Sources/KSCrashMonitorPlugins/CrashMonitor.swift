@@ -57,28 +57,44 @@ public protocol CrashMonitor: AnyObject {
     /// the `Int32` range are clamped.
     static var stitchPriority: Int { get }
 
-    /// Called when the bridge is created, before installation. An event raised from inside
-    /// `init` is written without this monitor's report section.
+    /// Called when the monitor is created by `.plugin(...)`, before the install. Keep the host
+    /// and the configuration, and start nothing: starting is `install()`. The host cannot
+    /// report events yet, and `host.handle` throws until the install has added the monitor.
     init(host: MonitorHost<EventPayload>, configuration: Configuration)
 
-    /// Starts the monitor's work. The system calls it once, when it installs its monitors.
+    /// Called once, during install, to tell the monitor to start. From here on the system
+    /// wants it detecting.
     ///
-    /// Return true when the monitor is running, and false when it could not start. A monitor
-    /// that returns false must have left itself stopped, and `uninstall()` is not called for
-    /// it. A monitor never needs to ask whether it is running: it is, from a true return here
-    /// until `uninstall()`. Defaults to doing nothing and returning true.
+    /// Do what the monitor needs to detect, and return whether it started. Return false when
+    /// it could not start, having undone anything it began: the monitor is then not running,
+    /// and neither its notifications nor `uninstall()` are called. A monitor never needs to
+    /// ask whether it is running: it is, from a true return here until `uninstall()`.
+    ///
+    /// It runs on the app's launch path and never inside a crash handler. Do only what must
+    /// happen before the monitor can detect. Defaults to doing nothing and returning true.
     func install() -> Bool
 
-    /// Stops the monitor's work. Defaults to doing nothing.
+    /// Called when the system wants the monitor to stop reporting.
+    ///
+    /// Once it returns, the monitor raises no new events. An event it already started may
+    /// finish. Give back what `install()` set up.
+    ///
+    /// It is called only after `install()` returned true, and never inside a crash handler.
+    /// Defaults to doing nothing.
     func uninstall()
 
-    /// Every monitor has been installed, and the run context is not set up yet: the moment to
-    /// record current-run data it needs. Only called while this monitor is running.
+    /// Called once, during install, after every monitor has been started and before the
+    /// system reads what the previous run left behind. What it works out next compares this
+    /// run with the last one, so record this run's side here.
+    ///
+    /// It runs on the app's launch path, and only while this monitor is running.
     func allMonitorsDidInstall()
 
-    /// The run context is ready, so the previous run's data can be read. Only called while
-    /// this monitor is running, and never in an extension-reporting install, which has no run
-    /// context.
+    /// Called once, during install, when the system knows how the previous run ended. A
+    /// monitor that reports something about the previous run does it here.
+    ///
+    /// It runs on the app's launch path, and only while this monitor is running. It is not
+    /// called in an install that reads no previous run.
     func runContextDidBecomeReady()
 
     /// What this monitor does inside a crash handler while it is running. Fixed for the
@@ -100,9 +116,15 @@ extension CrashMonitor {
 /// die. Each callback must be a C function. Nothing here may allocate, lock, or touch the Swift or
 /// Objective-C runtimes, and a Swift closure passed as `@convention(c)` is still Swift.
 public struct UnsafeMonitorCallbacks: Sendable {
-    /// Called for each event while the monitor is running, before the event is handled: the moment
-    /// to bring the monitor's own data up to date, or to fill in the event's context. The second
-    /// argument carries nothing for the callback.
+    /// Called when an event is about to be handled, to give the monitor a last moment to bring
+    /// its recorded data up to date as of the event, or to add to the event's context. The event
+    /// can be any monitor's, and it can still be dropped afterwards. Only called while the monitor
+    /// is running. Keep it short: everything it does delays the report. The second argument
+    /// carries nothing for the callback.
+    ///
+    /// Prefer a sidecar: record data as the app runs (`host.runSidecarURL()`) and add it to the
+    /// report at delivery (`ReportStitching`). Use this only for a value that has to be read at
+    /// the moment of the event.
     public typealias WillHandleEvent =
         @convention(c) (UnsafeMutablePointer<KSCrash_MonitorContext>?, UnsafeMutableRawPointer?) -> Void
 
@@ -121,8 +143,12 @@ public struct UnsafeMonitorCallbacks: Sendable {
 /// meant to write a section and got the signature wrong from one that had nothing to say, and
 /// the first of those writes nothing for the life of the monitor without a diagnostic.
 public protocol ReportSectionWriting: CrashMonitor {
-    /// Runs during the report write, inside the error section's object for this monitor's id,
-    /// with the payload that was passed to `host.handle(payload:)` for this event.
+    /// Called while the system writes the report of an event this monitor raised through
+    /// `host.handle`, to let the monitor add its own data to that report. `payload` is what was
+    /// passed to `host.handle(payload:)`.
+    ///
+    /// Write only what describes this event. It lands in this monitor's section of the report.
+    /// Use the writer only until this returns. It runs before `host.handle` returns.
     func writeReportSection(payload: EventPayload, writer: ReportSectionWriter)
 }
 
@@ -132,15 +158,20 @@ public protocol ReportSectionWriting: CrashMonitor {
 /// takes no part in stitching, including the final pass. See `ReportSectionWriting` for why
 /// this is a conformance and not a defaulted method.
 public protocol ReportStitching: CrashMonitor {
-    /// Stitches this monitor's sidecar data into a report at delivery time. Runs at normal app
-    /// startup, not during crash handling. Return the (possibly modified) report; throw to
-    /// signal a stitch error (finalization aborts the write-back so the report is retried on
-    /// the next read; normal reads keep the original silently).
+    /// Called when a report is being completed for delivery, to let the monitor merge in data
+    /// it recorded outside the report.
     ///
-    /// For `.final` there is no sidecar (`sidecarURL` is nil): after all sidecar stitching,
-    /// every stitching monitor gets one last chance to modify the report, drawing on the
-    /// report itself. Throwing there is the same as returning `report` unchanged: with no
-    /// sidecar to reread, a retry could not go differently.
+    /// Take data only from `report` and the sidecar. The report can be from an earlier run, so
+    /// nothing in this process's memory describes it. Return the report, changed or not. Throw
+    /// only for a failure a later try could get past: the report is then not completed this
+    /// time. For a sidecar that is absent, or unreadable for good, return the report unchanged.
+    ///
+    /// It is never called from inside a crash handler, and it must not call into the report
+    /// store.
+    ///
+    /// For `.final` there is no sidecar (`sidecarURL` is nil): one last pass, for a monitor
+    /// that completes a report from the report itself. Throwing there is the same as returning
+    /// `report` unchanged.
     func stitchedReport(_ report: [String: Any], sidecarURL: URL?, scope: SidecarScope) throws -> [String: Any]
 }
 
