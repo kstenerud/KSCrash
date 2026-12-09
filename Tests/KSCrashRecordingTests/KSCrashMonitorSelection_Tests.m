@@ -45,8 +45,6 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
 extern KSCrashInstallErrorCode kscrash_testcode_exchangeInstallState(bool installed, KSCrashInstallErrorCode failure,
                                                                      bool *wasInstalled);
 
-static const char *pluginMonitorId(__unused void *context) { return "TestPlugin"; }
-static KSCrashMonitorFlag pluginMonitorFlags(__unused void *context) { return KSCrashMonitorFlagPlugin; }
 static bool g_pluginRunning = false;
 static bool pluginOnInstall(__unused void *context)
 {
@@ -163,8 +161,7 @@ static void pluginOnUninstall(__unused void *context) { g_pluginRunning = false;
     KSCrashMonitorAPI apis[KSC_MAX_PLUGINS + 1];
     for (size_t i = 0; i < sizeof(apis) / sizeof(apis[0]); i++) {
         memset(&apis[i], 0, sizeof(apis[i]));
-        kscma_initAPI(&apis[i]);
-        apis[i].monitorId = pluginMonitorId;
+        apis[i].monitorId = "TestPlugin";
     }
     NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
 
@@ -194,8 +191,7 @@ static void pluginOnUninstall(__unused void *context) { g_pluginRunning = false;
     KSCrashMonitorAPI apis[2];
     for (size_t i = 0; i < sizeof(apis) / sizeof(apis[0]); i++) {
         memset(&apis[i], 0, sizeof(apis[i]));
-        kscma_initAPI(&apis[i]);
-        apis[i].monitorId = pluginMonitorId;
+        apis[i].monitorId = "TestPlugin";
     }
     NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
 
@@ -252,9 +248,8 @@ static void pluginOnUninstall(__unused void *context) { g_pluginRunning = false;
     // so no entry may outlive the install attempt, and the built-ins go with them.
     kscrash_testcode_setMonitors(KSCrashMonitorTypeNone);
     KSCrashMonitorAPI api = { 0 };
-    kscma_initAPI(&api);
-    api.monitorId = pluginMonitorId;
-    api.monitorFlags = pluginMonitorFlags;
+    api.monitorId = "TestPlugin";
+    api.flags = KSCrashMonitorFlagPlugin;
     api.onInstall = pluginOnInstall;
     api.onUninstall = pluginOnUninstall;
     XCTAssertTrue(kscrash_testcode_setPluginMonitors(&api, 1));
@@ -277,9 +272,8 @@ static void pluginOnUninstall(__unused void *context) { g_pluginRunning = false;
     KSCrashMonitorAPI apis[2];
     for (size_t i = 0; i < sizeof(apis) / sizeof(apis[0]); i++) {
         memset(&apis[i], 0, sizeof(apis[i]));
-        kscma_initAPI(&apis[i]);
-        apis[i].monitorId = pluginMonitorId;
-        apis[i].monitorFlags = pluginMonitorFlags;
+        apis[i].monitorId = "TestPlugin";
+        apis[i].flags = KSCrashMonitorFlagPlugin;
         apis[i].onInstall = pluginOnInstall;
         apis[i].onUninstall = pluginOnUninstall;
     }

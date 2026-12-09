@@ -38,9 +38,15 @@
 extern "C" {
 #endif
 
-/** Access the Monitor API.
+/** The monitor's id. */
+#define KSCrashMonitorID_Signal "Signal"
+
+#if KSCRASH_HAS_SIGNAL
+/** Access the Monitor API. Not there on a platform without signal handling, where the monitor
+ *  does not exist.
  */
 KSCrashMonitorAPI *kscm_signal_getAPI(void);
+#endif
 
 #ifdef __cplusplus
 }

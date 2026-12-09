@@ -45,8 +45,6 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
 
     let monitorIdC: UnsafeMutablePointer<CChar>
 
-    fileprivate let flags: MonitorFlags
-
     struct BridgeState {
         var callbacks: KSCrash_ExceptionHandlerCallbacks? = nil
     }
@@ -79,7 +77,6 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
 
     fileprivate init(id: String, flags: MonitorFlags, stitchPriority: Int) {
         self.monitorIdC = strdup(id)
-        self.flags = flags
         self.api = UnsafeMutablePointer<KSCrashMonitorAPI>.allocate(capacity: 1)
         super.init()
 
@@ -90,17 +87,13 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
         self.api.initialize(
             to:
                 KSCrashMonitorAPI(
+                    monitorId: UnsafePointer(monitorIdC),
+                    flags: flags,
                     context: nil,
                     priority: Int32(clamping: stitchPriority),
                     init: { callbacks, context in
                         guard let bridge = MonitorCore.from(context) else { return }
                         bridge.lock.withLock { $0.callbacks = callbacks?.pointee }
-                    },
-                    monitorId: { context in
-                        MonitorCore.from(context).map { UnsafePointer($0.monitorIdC) }
-                    },
-                    monitorFlags: { context in
-                        MonitorCore.from(context)?.flags ?? []
                     },
                     onInstall: { context in
                         MonitorCore.from(context)?.installHandler() ?? false

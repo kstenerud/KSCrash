@@ -63,14 +63,14 @@ import XCTest
 
         func testMonitorId() {
             let api = Self.bridge.api.pointee
-            let monitorId = api.monitorId(api.context)
+            let monitorId = api.monitorId
             XCTAssertNotNil(monitorId)
             XCTAssertEqual(String(cString: monitorId!), "MetricKit")
         }
 
         func testMonitorFlags() {
             let api = Self.bridge.api.pointee
-            let flags = api.monitorFlags(api.context)
+            let flags = api.flags
             XCTAssertEqual(flags, .plugin)
         }
 

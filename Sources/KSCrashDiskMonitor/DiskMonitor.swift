@@ -57,11 +57,8 @@ private final class DiskMonitorPlugin: MonitorPlugin, @unchecked Sendable {
     init() {
         api = .allocate(capacity: 1)
         api.initialize(to: KSCrashMonitorAPI())
-        // Fill every slot with the core's defaults first; the core calls
-        // slots without NULL checks.
-        kscma_initAPI(api)
-        api.pointee.monitorId = { _ in DiskMonitorPlugin.monitorID }
-        api.pointee.monitorFlags = { _ in MonitorFlags.plugin }
+        api.pointee.monitorId = DiskMonitorPlugin.monitorID
+        api.pointee.flags = .plugin
         api.pointee.onInstall = { context in
             context.map { DiskMonitorPlugin.from($0).install() } ?? false
         }

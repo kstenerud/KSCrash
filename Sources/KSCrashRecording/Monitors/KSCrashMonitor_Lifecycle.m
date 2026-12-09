@@ -341,8 +341,6 @@ const KSCrash_AppState *kscrashstate_currentState(void)
 #pragma mark - Monitor API -
 // ============================================================================
 
-static const char *monitorId(__unused void *context) { return "Lifecycle"; }
-
 static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context)
 {
     g_callbacks = *callbacks;
@@ -522,16 +520,15 @@ void kscm_lifecycle_testcode_setTaskRole(int32_t role)
 
 KSCrashMonitorAPI *kscm_lifecycle_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.init = monitorInit;
-        api.monitorId = monitorId;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-        api.notifyRunContextReady = notifyRunContextReady;
-        api.addContextualInfoToEvent = addContextualInfoToEvent;
-        api.createStitchedReport = kscm_lifecycle_createStitchedReport;
-        api.priority = KSCrashStitchPriorityLifecycle;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_Lifecycle,
+        .priority = KSCrashStitchPriorityLifecycle,
+        .init = monitorInit,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+        .addContextualInfoToEvent = addContextualInfoToEvent,
+        .notifyRunContextReady = notifyRunContextReady,
+        .createStitchedReport = kscm_lifecycle_createStitchedReport,
+    };
     return &api;
 }

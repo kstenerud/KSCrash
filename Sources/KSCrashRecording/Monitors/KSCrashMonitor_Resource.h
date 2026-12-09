@@ -176,6 +176,9 @@ KSCrashSidecarReadResult ksresource_readSnapshotFromPath(const char *path, KSCra
 #pragma mark - Monitor API -
 // ============================================================================
 
+/** The monitor's id. */
+#define KSCrashMonitorID_Resource "Resource"
+
 /** Access the Resource Monitor API. */
 KSCrashMonitorAPI *kscm_resource_getAPI(void);
 

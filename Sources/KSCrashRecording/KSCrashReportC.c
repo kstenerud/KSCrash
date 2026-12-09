@@ -1462,9 +1462,12 @@ static inline const char *reportMonitorId(const KSCrash_MonitorContext *const cr
     return crash->reportWriterId != NULL ? crash->reportWriterId : crash->monitorId;
 }
 
-static inline bool isCrashOfMonitorType(const KSCrash_MonitorContext *const crash, const KSCrashMonitorAPI *monitorAPI)
+/** Whether `crash` came from the monitor with this id. The id is compared, and no monitor's table
+ *  is reached for: a report can come from a monitor this platform, or this install, does not have.
+ */
+static inline bool isCrashOfMonitor(const KSCrash_MonitorContext *const crash, const char *monitorId)
 {
-    return ksstring_safeStrcmp(crash->monitorId, monitorAPI->monitorId(monitorAPI->context)) == 0;
+    return ksstring_safeStrcmp(crash->monitorId, monitorId) == 0;
 }
 
 /** Write information about the error leading to the crash to the report.
@@ -1538,14 +1541,14 @@ static void writeError(const KSCrashReportWriter *const writer, const char *cons
             writer->addStringElement(
                 writer, KSCrashField_Type,
                 crash->errorTypeOverride != NULL ? crash->errorTypeOverride : crash->reportWriterId);
-        } else if (isCrashOfMonitorType(crash, kscm_watchdog_getAPI())) {
+        } else if (isCrashOfMonitor(crash, KSCrashMonitorID_Watchdog)) {
             // Hang details (timestamps, roles, transition states) come from
             // the run sidecar stitch. The type may be changed to "hang" by
             // the stitch if the hang recovers.
             writer->addStringElement(writer, KSCrashField_Type, KSCrashExcType_Mach);
         }
 
-        else if (isCrashOfMonitorType(crash, kscm_nsexception_getAPI())) {
+        else if (isCrashOfMonitor(crash, KSCrashMonitorID_NSException)) {
             writer->addStringElement(writer, KSCrashField_Type, KSCrashExcType_NSException);
             writer->beginObject(writer, KSCrashField_NSException);
             {
@@ -1556,18 +1559,18 @@ static void writeError(const KSCrashReportWriter *const writer, const char *cons
                 }
             }
             writer->endContainer(writer);
-        } else if (isCrashOfMonitorType(crash, kscm_machexception_getAPI())) {
+        } else if (isCrashOfMonitor(crash, KSCrashMonitorID_MachException)) {
             writer->addStringElement(writer, KSCrashField_Type, KSCrashExcType_Mach);
-        } else if (isCrashOfMonitorType(crash, kscm_signal_getAPI())) {
+        } else if (isCrashOfMonitor(crash, KSCrashMonitorID_Signal)) {
             writer->addStringElement(writer, KSCrashField_Type, KSCrashExcType_Signal);
-        } else if (isCrashOfMonitorType(crash, kscm_cppexception_getAPI())) {
+        } else if (isCrashOfMonitor(crash, KSCrashMonitorID_CPPException)) {
             writer->addStringElement(writer, KSCrashField_Type, KSCrashExcType_CPPException);
             writer->beginObject(writer, KSCrashField_CPPException);
             {
                 writer->addStringElement(writer, KSCrashField_Name, crash->CPPException.name);
             }
             writer->endContainer(writer);
-        } else if (isCrashOfMonitorType(crash, kscm_user_getAPI())) {
+        } else if (isCrashOfMonitor(crash, KSCrashMonitorID_User)) {
             writer->addStringElement(writer, KSCrashField_Type, KSCrashExcType_User);
             writer->beginObject(writer, KSCrashField_UserReported);
             {
@@ -1583,11 +1586,11 @@ static void writeError(const KSCrashReportWriter *const writer, const char *cons
                 }
             }
             writer->endContainer(writer);
-        } else if (isCrashOfMonitorType(crash, kscm_resource_getAPI())) {
+        } else if (isCrashOfMonitor(crash, KSCrashMonitorID_Resource)) {
             writer->addStringElement(writer, KSCrashField_Type, KSCrashExcType_Mach);
-        } else if (isCrashOfMonitorType(crash, kscm_system_getAPI()) ||
-                   isCrashOfMonitorType(crash, kscm_lifecycle_getAPI()) ||
-                   isCrashOfMonitorType(crash, kscm_zombie_getAPI())) {
+        } else if (isCrashOfMonitor(crash, KSCrashMonitorID_System) ||
+                   isCrashOfMonitor(crash, KSCrashMonitorID_Lifecycle) ||
+                   isCrashOfMonitor(crash, KSCrashMonitorID_Zombie)) {
             KSLOG_ERROR("Crash monitor type %s shouldn't be able to cause events!", crash->monitorId);
         } else {
             // We now support custom monitors.

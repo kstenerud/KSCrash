@@ -491,7 +491,9 @@ bool kscm_addPluginMonitor(const KSCrashMonitorAPI *api)
 {
     init();
     if (kscmr_addPluginMonitor(&g_state.monitors, api)) {
-        api->init(&g_exceptionCallbacks, api->context);
+        if (api->init != NULL) {
+            api->init(&g_exceptionCallbacks, api->context);
+        }
         return true;
     }
     return false;
@@ -501,7 +503,9 @@ bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api)
 {
     init();
     if (kscmr_addBuiltInMonitor(&g_state.monitors, api)) {
-        api->init(&g_exceptionCallbacks, api->context);
+        if (api->init != NULL) {
+            api->init(&g_exceptionCallbacks, api->context);
+        }
         return true;
     }
     return false;
@@ -511,6 +515,23 @@ bool kscm_isMonitorRunning(const char *monitorId)
 {
     init();
     return kscmr_isMonitorRunning(&g_state.monitors, monitorId);
+}
+
+void kscm_fillMonitorContext(KSCrash_MonitorContext *monitorContext, const char *monitorId)
+{
+    if (monitorContext == NULL) {
+        return;
+    }
+    // Runs inside crash handlers: a lookup that takes no lock and calls no monitor code, and no
+    // init(), which a monitor raising an event has long since been through.
+    const KSCrashMonitorAPI *registered = monitorId != NULL ? kscmr_getMonitor(&g_state.monitors, monitorId) : NULL;
+    if (registered != NULL) {
+        monitorContext->monitorId = registered->monitorId;
+        monitorContext->monitorFlags = registered->flags;
+    } else {
+        monitorContext->monitorId = monitorId;
+        monitorContext->monitorFlags = KSCrashMonitorFlagNone;
+    }
 }
 
 const KSCrashMonitorAPI *kscm_getMonitor(const char *monitorId)

@@ -47,8 +47,6 @@ extern void kscrash_testcode_setRunID(const char *runID);
 #include <stdatomic.h>
 #include <stdio.h>
 
-static const char *customSectionMonitorId(__unused void *context) { return "TestCustomMonitor"; }
-static const char *floatSectionMonitorId(__unused void *context) { return "TestFloatMonitor"; }
 static void writeFloatMonitorSection(__unused const KSCrash_MonitorContext *eventContext,
                                      const KSCrashReportWriter *writer, __unused void *context)
 {
@@ -68,8 +66,6 @@ static void writeTestMonitorSection(__unused const KSCrash_MonitorContext *event
 // Guarded with the tests that use it: without Mach there is no report to write,
 // and an unused file-scope function is an error in that build.
 #if KSCRASH_HAS_MACH
-
-static const char *nullContractMonitorId(__unused void *context) { return "NullContractTestMonitor"; }
 
 static void nullContractWriteSection(__unused const KSCrash_MonitorContext *eventContext,
                                      const KSCrashReportWriter *writer, __unused void *context)
@@ -110,7 +106,7 @@ static KSCrashMonitorAPI g_nullContractMonitorAPI;
 static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 {
     if (api->monitorId != NULL) {
-        monitortest_remove(api->monitorId(api->context));
+        monitortest_remove(api->monitorId);
     }
 }
 
@@ -134,20 +130,19 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     [super tearDown];
 }
 
-/// A monitor-caused report for the monitor id `idFunc` returns, written and
+/// A monitor-caused report for the monitor id `monitorId`, written and
 /// read back.
-- (NSDictionary *)writeReportForMonitor:(KSCrashMonitorAPI *)monitorAPI monitorId:(const char *(*)(void *))idFunc
+- (NSDictionary *)writeReportForMonitor:(KSCrashMonitorAPI *)monitorAPI monitorId:(const char *)monitorId
 {
-    return [self writeReportForMonitor:monitorAPI monitorId:idFunc section:writeTestMonitorSection];
+    return [self writeReportForMonitor:monitorAPI monitorId:monitorId section:writeTestMonitorSection];
 }
 
 - (NSDictionary *)writeReportForMonitor:(KSCrashMonitorAPI *)monitorAPI
-                              monitorId:(const char *(*)(void *))idFunc
+                              monitorId:(const char *)monitorId
                                 section:(void (*)(const KSCrash_MonitorContext *, const KSCrashReportWriter *,
                                                   void *))section
 {
-    kscma_initAPI(monitorAPI);
-    monitorAPI->monitorId = idFunc;
+    monitorAPI->monitorId = monitorId;
     monitorAPI->writeInReportSection = section;
     monitortest_addPlugin(monitorAPI);
 
@@ -161,7 +156,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     context.offendingMachineContext = &machineContext;
     context.stackCursor = &stackCursor;
     context.omitBinaryImages = true;
-    context.monitorId = monitorAPI->monitorId(NULL);
+    context.monitorId = monitorAPI->monitorId;
 
     NSString *path = [self temporaryReportPath];
     NSDictionary *json = nil;
@@ -215,7 +210,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 - (void)testWriteStandardReportFencesACustomMonitorSection
 {
     NSDictionary *error = [self writeReportForMonitor:&_customMonitorAPI
-                                            monitorId:customSectionMonitorId][@"crash"][@"error"];
+                                            monitorId:"TestCustomMonitor"][@"crash"][@"error"];
 
     XCTAssertEqualObjects(error[@"type"], @"TestCustomMonitor");
     XCTAssertEqualObjects(error[@"monitor_data"][@"TestCustomMonitor"][@"custom_key"], @"custom_value");
@@ -231,7 +226,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     kscrash_clearRunID();
     NSDictionary *info = nil;
     @try {
-        info = [self writeReportForMonitor:&_customMonitorAPI monitorId:customSectionMonitorId][@"report"];
+        info = [self writeReportForMonitor:&_customMonitorAPI monitorId:"TestCustomMonitor"][@"report"];
     } @finally {
         kscrash_testcode_setRunID(saved.length > 0 ? saved.UTF8String : NULL);
     }
@@ -246,7 +241,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     // writer takes floats through their own slot so the digits it prints are
     // the ones the value is worth.
     NSDictionary *section =
-        [self writeReportForMonitor:&_floatMonitorAPI monitorId:floatSectionMonitorId
+        [self writeReportForMonitor:&_floatMonitorAPI monitorId:"TestFloatMonitor"
                             section:writeFloatMonitorSection][@"crash"][@"error"][@"monitor_data"][@"TestFloatMonitor"];
 
     XCTAssertEqualObjects([section[@"ratio"] stringValue], @"0.2");
@@ -299,7 +294,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     context.stackCursor = &stackCursor;
     context.registersAreValid = true;
     context.omitBinaryImages = true;
-    context.monitorId = kscm_machexception_getAPI()->monitorId(NULL);
+    context.monitorId = KSCrashMonitorID_MachException;
     context.crashReason = "Mach code serialization test";
     context.faultAddress = (uintptr_t)0xDEADBEEF;
     context.mach.type = EXC_BAD_ACCESS;
@@ -377,14 +372,13 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 - (void)testWriterOmitsNullValuesInsteadOfWritingNull
 {
 #if KSCRASH_HAS_MACH
-    kscma_initAPI(&g_nullContractMonitorAPI);
-    g_nullContractMonitorAPI.monitorId = nullContractMonitorId;
+    g_nullContractMonitorAPI.monitorId = "NullContractTestMonitor";
     g_nullContractMonitorAPI.writeInReportSection = nullContractWriteSection;
     monitortest_addPlugin(&g_nullContractMonitorAPI);
 
     NSString *path = [self temporaryReportPath];
     @try {
-        NSDictionary *json = [self writeReportForMonitorId:nullContractMonitorId(NULL) toPath:path];
+        NSDictionary *json = [self writeReportForMonitorId:"NullContractTestMonitor" toPath:path];
         NSDictionary *section = json[@"crash"][@"error"][@"monitor_data"][@"NullContractTestMonitor"];
         XCTAssertNotNil(section, @"the test monitor's section should be present");
 
@@ -421,7 +415,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 #if KSCRASH_HAS_MACH
     NSString *path = [self temporaryReportPath];
     @try {
-        NSDictionary *json = [self writeReportForMonitorId:kscm_machexception_getAPI()->monitorId(NULL) toPath:path];
+        NSDictionary *json = [self writeReportForMonitorId:KSCrashMonitorID_MachException toPath:path];
         NSMutableArray<NSString *> *nullPaths = [NSMutableArray array];
         [self collectNullPathsIn:json path:@"" into:nullPaths];
         XCTAssertEqualObjects(nullPaths, @[], @"a report holds no nulls");
@@ -447,7 +441,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     context.offendingMachineContext = &machineContext;
     context.stackCursor = &stackCursor;
     context.omitBinaryImages = true;
-    context.monitorId = kscm_nsexception_getAPI()->monitorId(NULL);
+    context.monitorId = kscm_nsexception_getAPI()->monitorId;
     context.NSException.name = "TestException";
     char reason[64];
     snprintf(reason, sizeof(reason), "Object at %p is upset", (__bridge void *)secret);
@@ -484,7 +478,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     snprintf(context->eventID, sizeof(context->eventID), "BINARYIMAGETEST");
     context->offendingMachineContext = machineContext;
     context->registersAreValid = true;
-    context->monitorId = kscm_machexception_getAPI()->monitorId(NULL);
+    context->monitorId = KSCrashMonitorID_MachException;
     context->mach.type = EXC_BAD_ACCESS;
     context->signal.signum = SIGBUS;
 }

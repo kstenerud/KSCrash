@@ -76,7 +76,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 - (void)testMonitorId
 {
     KSCrashMonitorAPI *api = kscm_cppexception_getAPI();
-    const char *monitorId = api->monitorId(NULL);
+    const char *monitorId = api->monitorId;
     XCTAssertTrue(strcmp(monitorId, "CPPException") == 0, @"Expected monitorId 'CPPException', got '%s'", monitorId);
 }
 
@@ -97,7 +97,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 - (void)testMonitorFlags
 {
     KSCrashMonitorAPI *api = kscm_cppexception_getAPI();
-    KSCrashMonitorFlag flags = api->monitorFlags(NULL);
+    KSCrashMonitorFlag flags = api->flags;
     // CPPException is NOT async-safe (uses ObjC runtime internals)
     XCTAssertEqual(flags & KSCrashMonitorFlagAsyncSafe, 0);
 }

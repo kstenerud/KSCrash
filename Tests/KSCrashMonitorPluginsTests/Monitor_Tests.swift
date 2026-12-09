@@ -68,9 +68,9 @@ final class Monitor_Tests: XCTestCase {
     func testIdentityComesFromTheMonitorType() {
         let monitor = Monitor(TestMonitor.self)
         let api = monitor.api.pointee
-        XCTAssertEqual(api.monitorId(api.context).map { String(cString: $0) }, "TestMonitor")
+        XCTAssertEqual(api.monitorId.map { String(cString: $0) }, "TestMonitor")
         XCTAssertEqual(api.priority, 7)
-        XCTAssertEqual(api.monitorFlags(api.context), .plugin)
+        XCTAssertEqual(api.flags, .plugin)
     }
 
     final class OutOfRangePriorityMonitor: CrashMonitor {

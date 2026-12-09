@@ -84,10 +84,8 @@ enum TestInstall {
         init() {
             api = .allocate(capacity: 1)
             api.initialize(to: KSCrashMonitorAPI())
-            // The core calls these without a NULL check; the rest may stay NULL.
-            api.pointee.`init` = { _, _ in }
-            api.pointee.monitorId = { _ in Plugin.monitorID }
-            api.pointee.monitorFlags = { _ in MonitorFlags.plugin }
+            api.pointee.monitorId = Plugin.monitorID
+            api.pointee.flags = .plugin
             api.pointee.onInstall = { _ in
                 if installTimeConfigurationWitness == nil {
                     installTimeConfigurationWitness = .some(KSCrash.shared.installConfiguration)
