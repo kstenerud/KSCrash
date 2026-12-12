@@ -25,7 +25,11 @@
 //
 
 #import <XCTest/XCTest.h>
+#import <dlfcn.h>
+#import <mach-o/loader.h>
 #import <string.h>
+#import <sys/mman.h>
+#import <unistd.h>
 
 #import "KSBinaryImageCache.h"
 #import "KSDynamicLinker.h"
@@ -182,6 +186,208 @@
     // Verify it's NOT a GCC_except_table (regression test for incorrect image matching)
     XCTAssertFalse([symbolName containsString:@"GCC_except_tab"], @"Symbol should not be GCC_except_table, got: %@",
                    symbolName);
+}
+
+// The layout libSystem's crash reporter annotations use; mirrors the private crash_info_t in
+// KSDynamicLinker.c. Planting one in this test bundle's __DATA,__crash_info gives the reader a
+// real section to find.
+#pragma pack(8)
+typedef struct {
+    unsigned version;
+    const char *message;
+    const char *signature;
+    const char *backtrace;
+    const char *message2;
+    void *reserved;
+    void *reserved2;
+    void *reserved3;
+} TestCrashInfo;
+#pragma pack()
+
+__attribute__((section("__DATA,__crash_info"))) static TestCrashInfo g_testCrashInfo = {
+    .version = 4,
+    .message = "test crash message",
+    .message2 = "second message",
+    .signature = "",
+    .backtrace = NULL,
+};
+
+/** Reads g_testCrashInfo's message through the reader with the message swapped for @c message,
+ *  and restores the original. Returns the length read, -1 for none, or -2 when the image is not
+ *  found.
+ */
+static long readMessageLength(const char *message)
+{
+    Dl_info dlinfo = { 0 };
+    if (dladdr(&g_testCrashInfo, &dlinfo) == 0) {
+        return -2;
+    }
+    const char *original = g_testCrashInfo.message;
+    g_testCrashInfo.message = message;
+
+    KSBinaryImage image = { 0 };
+    bool found = ksdl_binaryImageForHeader(dlinfo.dli_fbase, dlinfo.dli_fname, &image);
+    g_testCrashInfo.message = original;
+    if (!found) {
+        return -2;
+    }
+    return image.crashInfoMessage == NULL ? -1 : (long)strlen(image.crashInfoMessage);
+}
+
+static long readMessageOfLength(size_t length)
+{
+    char *message = malloc(length + 1);
+    memset(message, 'x', length);
+    message[length] = 0;
+    long read = readMessageLength(message);
+    free(message);
+    return read;
+}
+
+- (void)testReadsCrashInfoMessages
+{
+    Dl_info dlinfo = { 0 };
+    XCTAssertNotEqual(dladdr(&g_testCrashInfo, &dlinfo), 0);
+
+    KSBinaryImage image = { 0 };
+    XCTAssertTrue(ksdl_binaryImageForHeader(dlinfo.dli_fbase, dlinfo.dli_fname, &image));
+    XCTAssertTrue(image.crashInfoMessage != NULL);
+    XCTAssertTrue(image.crashInfoMessage2 != NULL);
+    if (image.crashInfoMessage != NULL && image.crashInfoMessage2 != NULL) {
+        XCTAssertEqualObjects([NSString stringWithUTF8String:image.crashInfoMessage], @"test crash message");
+        XCTAssertEqualObjects([NSString stringWithUTF8String:image.crashInfoMessage2], @"second message");
+    }
+    XCTAssertTrue(image.crashInfoBacktrace == NULL);
+}
+
+- (void)testReadsAMessageFarPastTheObjCRuntimeLimit
+{
+    // The ObjC runtime's message passes 8000 bytes, and CoreFoundation's uncaught-exception
+    // message carries the app's reason, which has no limit.
+    XCTAssertEqual(readMessageOfLength(20000), 20000);
+}
+
+- (void)testKeepsAMessageThatFillsTheBoundExactly
+{
+    // 64 KiB including the terminator.
+    XCTAssertEqual(readMessageOfLength(64 * 1024 - 1), 64 * 1024 - 1);
+}
+
+- (void)testDropsAMessageThatNeverTerminatesWithinTheBound
+{
+    XCTAssertEqual(readMessageOfLength(64 * 1024), -1);
+}
+
+- (void)testFindsAMessageEndingAtAnUnreadablePage
+{
+    // The message's terminator is the last byte before an unreadable page, so a probe that
+    // reaches past the terminator into that page would call the message unreadable.
+    const size_t pageSize = (size_t)getpagesize();
+    uint8_t *region = mmap(NULL, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    XCTAssertNotEqual(region, MAP_FAILED);
+    if (region == MAP_FAILED) {
+        return;
+    }
+    XCTAssertEqual(mprotect(region + pageSize, pageSize, PROT_NONE), 0);
+
+    const size_t length = 100;
+    char *message = (char *)region + pageSize - length - 1;
+    memset(message, 'x', length);
+    message[length] = 0;
+    XCTAssertEqual(readMessageLength(message), (long)length);
+
+    munmap(region, 2 * pageSize);
+}
+
+- (void)testAcceptsLaterCrashInfoVersions
+{
+    // Later versions only grow the struct past the fields read, so every version from 4 up is
+    // read the same way.
+    Dl_info dlinfo = { 0 };
+    XCTAssertNotEqual(dladdr(&g_testCrashInfo, &dlinfo), 0);
+    unsigned original = g_testCrashInfo.version;
+    g_testCrashInfo.version = 7;
+
+    KSBinaryImage image = { 0 };
+    XCTAssertTrue(ksdl_binaryImageForHeader(dlinfo.dli_fbase, dlinfo.dli_fname, &image));
+    XCTAssertTrue(image.crashInfoMessage != NULL);
+    if (image.crashInfoMessage != NULL) {
+        XCTAssertEqualObjects([NSString stringWithUTF8String:image.crashInfoMessage], @"test crash message");
+    }
+
+    g_testCrashInfo.version = original;
+}
+
+- (void)testRejectsCrashInfoVersionsBeforeFour
+{
+    Dl_info dlinfo = { 0 };
+    XCTAssertNotEqual(dladdr(&g_testCrashInfo, &dlinfo), 0);
+    unsigned original = g_testCrashInfo.version;
+    g_testCrashInfo.version = 3;
+
+    KSBinaryImage image = { 0 };
+    XCTAssertTrue(ksdl_binaryImageForHeader(dlinfo.dli_fbase, dlinfo.dli_fname, &image));
+    XCTAssertTrue(image.crashInfoMessage == NULL);
+
+    g_testCrashInfo.version = original;
+}
+
+// A hand-built image whose only __crash_info sits in __DATA_DIRTY, which is where some system
+// images carry it. __TEXT's vmaddr is 0, so the slide is the address of the header and the
+// section's addr is its offset inside this struct. The test bundle itself cannot stand in: it
+// already has the section in __DATA, and that one is found first.
+typedef struct {
+    struct mach_header_64 header;
+    struct segment_command_64 text;
+    struct segment_command_64 dirty;
+    struct section_64 crashInfoSection;
+    TestCrashInfo crashInfo;
+} TestDirtyImage;
+
+static TestDirtyImage g_dirtyImage = {
+    .header = {
+        .magic = MH_MAGIC_64,
+        .filetype = MH_DYLIB,
+        .ncmds = 2,
+        .sizeofcmds = 2 * sizeof(struct segment_command_64) + sizeof(struct section_64),
+    },
+    .text = {
+        .cmd = LC_SEGMENT_64,
+        .cmdsize = sizeof(struct segment_command_64),
+        .segname = SEG_TEXT,
+        .vmsize = sizeof(TestDirtyImage),
+        .filesize = sizeof(TestDirtyImage),
+    },
+    .dirty = {
+        .cmd = LC_SEGMENT_64,
+        .cmdsize = sizeof(struct segment_command_64) + sizeof(struct section_64),
+        .segname = "__DATA_DIRTY",
+        .vmaddr = offsetof(TestDirtyImage, crashInfo),
+        .vmsize = sizeof(TestCrashInfo),
+        .fileoff = offsetof(TestDirtyImage, crashInfo),
+        .filesize = sizeof(TestCrashInfo),
+        .nsects = 1,
+    },
+    .crashInfoSection = {
+        .sectname = "__crash_info",
+        .segname = "__DATA_DIRTY",
+        .addr = offsetof(TestDirtyImage, crashInfo),
+        .size = sizeof(TestCrashInfo),
+    },
+    .crashInfo = {
+        .version = 7,
+        .message = "dirty crash message",
+    },
+};
+
+- (void)testFindsCrashInfoInDataDirty
+{
+    KSBinaryImage image = { 0 };
+    XCTAssertTrue(ksdl_binaryImageForHeader(&g_dirtyImage, "dirty", &image));
+    XCTAssertTrue(image.crashInfoMessage != NULL);
+    if (image.crashInfoMessage != NULL) {
+        XCTAssertEqualObjects([NSString stringWithUTF8String:image.crashInfoMessage], @"dirty crash message");
+    }
 }
 
 @end
