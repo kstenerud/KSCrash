@@ -28,6 +28,14 @@ them. When a decision changes or a new one is made, it is recorded here.
   the app spawned that faults sends its exception here. Handling it wrote a
   fatal report about the parent and turned the parent's Mach and signal
   monitors off.
+- **A receive that delivers no message stops the handler without a report.**
+  The buffer then still holds the last request, which may be one already
+  declined. The handler puts the original ports back and destroys its port,
+  which fails any message still queued on it and sends that fault on to the
+  signal handler. Returning without that would leave the task's ports naming
+  a port no thread reads, and the next fault would wait on it forever. A body
+  error is not one of these failures: its header arrived and a faulting thread
+  waits on the reply, so it is declined like another process's exception.
 - **The fault signals are unblocked before the handler replies.** `abort()`
   blocks every signal process-wide before raising `SIGABRT`, and a thread that
   faults meanwhile is handed a signal it cannot take once the exception is

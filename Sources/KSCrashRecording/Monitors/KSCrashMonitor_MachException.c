@@ -536,11 +536,26 @@ static void *exceptionHandlerThreadMain(void *data)
     pthread_setname_np(ctx->threadName);
 
     for (;;) {
-        if (waitForException(ctx) != KERN_SUCCESS || isRequestFromThisTask(ctx->request)) {
+        const kern_return_t kr = waitForException(ctx);
+        if (kr == KERN_SUCCESS && isRequestFromThisTask(ctx->request)) {
             break;
         }
-        // Another process's exception: decline it and keep waiting for one of ours.
-        KSLOG_DEBUG("Thread %s: Declining an exception from another process", ctx->threadName);
+        if (kr != KERN_SUCCESS && (kr & ~MACH_MSG_MASK) != MACH_RCV_BODY_ERROR) {
+            // No message arrived, so there is nothing to report or reply to, and the buffer still holds
+            // the last request, which may be one already declined. Returning alone would leave the
+            // task's exception ports naming a port no thread reads, and the next fault would wait on it
+            // forever. So the original ports go back, and destroying this port fails any message still
+            // queued on it, which sends that fault on to the signal handler.
+            KSLOG_DEBUG("Thread %s: Receive failed, stopping the handler", ctx->threadName);
+            g_state.installedState = KSCM_Uninstalled;
+            restoreOriginalExceptionPorts();
+            deallocExceptionHandler(ctx);
+            return NULL;
+        }
+        // Another process's exception, or a body error: the header arrived but a port right in the
+        // body did not fit in this task's port space, so whose exception it is cannot be checked. A
+        // faulting thread waits on the reply either way: decline it and keep waiting for one of ours.
+        KSLOG_DEBUG("Thread %s: Declining an exception that is not ours to report", ctx->threadName);
         releaseRequestRights(ctx->request);
         sendExceptionReply(ctx, false);
     }
