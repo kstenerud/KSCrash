@@ -82,3 +82,75 @@ jobs:
           workspace: "Samples/KSCrashSamples.xcworkspace"
           scheme: "Sample"
           platform: macOS
+
+  # The macOS suite against a Sample app built the way an app adopting Xcode's Enhanced Security
+  # capability is built: arm64e (pointer authentication) and signed with the hardened-process
+  # entitlements (runtime platform restrictions). macOS enforces those entitlements from 26 on, and
+  # only with System Integrity Protection on, which GitHub's macOS runners have off.
+  integration-tests-enhanced-security:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Use Latest Stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Setup Mise
+        uses: jdx/mise-action@v4
+        with:
+          install: true
+          cache: true
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/.mise.toml
+
+      - name: Generate Project
+        working-directory: ./Samples
+        run: mise exec -- tuist generate --verbose --no-open
+
+      # One build serves the tests: they launch the Enhanced Security Sample.app from this derived
+      # data. Both arm64 slices stay in, so the app runs its arm64e slice the way an app built with
+      # the capability does.
+      - name: Build Sample and Tests with Enhanced Security
+        run: |
+          xcodebuild build-for-testing \
+            -workspace Samples/KSCrashSamples.xcworkspace \
+            -scheme Sample \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/enhanced-security" \
+            ENABLE_POINTER_AUTHENTICATION=YES \
+            ARCHS="arm64 arm64e" \
+            KSCRASH_SAMPLE_ENTITLEMENTS=EnhancedSecurity.entitlements
+
+      # Under the job's limit, so a run that stalls fails this step and the job keeps its log.
+      - name: Run Integration Tests
+        timeout-minutes: 35
+        env:
+          TEST_RUNNER_KSCRASH_IT_PLATFORM: macOS
+          TEST_RUNNER_KSCRASH_IT_APP: ${{ runner.temp }}/enhanced-security/Build/Products/Release/Sample.app
+          # Runs EnhancedSecurityTests: the app must be arm64e and signed with the entitlements, and a
+          # trigger that breaks one of the restrictions must get it killed. With System Integrity
+          # Protection off, as on GitHub's runners, that last check is skipped, and the tests that
+          # need the __cxa_throw hook run against the arm64e build instead of being skipped for dyld-ro.
+          TEST_RUNNER_KSCRASH_IT_ENHANCED_SECURITY: "1"
+        run: |
+          xcodebuild test-without-building \
+            -workspace Samples/KSCrashSamples.xcworkspace \
+            -scheme Sample \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/enhanced-security" \
+            -resultBundlePath "$RUNNER_TEMP/enhanced-security.xcresult"
+
+      - name: Upload Test Results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: enhanced-security-xcresult
+          path: ${{ runner.temp }}/enhanced-security.xcresult
+          retention-days: 14
+          if-no-files-found: ignore

@@ -159,6 +159,23 @@ final class MachTests: IntegrationTestBase {
     }
 }
 
+final class MachSignalsBlockedTests: IntegrationTestBase {
+    // The platforms with a Mach exception monitor (KSCRASH_HAS_MACH). Elsewhere nothing unblocks
+    // the signals, and the app is left faulting.
+    override class var platforms: Set<TargetPlatform> { [.iOS, .macOS, .visionOS] }
+
+    func testBadAccessWithSignalsBlockedStillTerminates() throws {
+        // With every signal blocked process-wide (as abort() leaves them), the SIGSEGV the kernel
+        // makes of a declined Mach exception cannot be delivered unless the handler unblocks it.
+        // waitForCrash fails if the app is still running at the deadline.
+        try launchAndCrash(.mach_badAccessWithSignalsBlocked)
+
+        let rawReport = try readCrashReport { $0.report.monitorId == "MachException" }
+        try rawReport.validate()
+        XCTAssertEqual(rawReport.crash.error.type, .mach)
+    }
+}
+
 final class MachSignalHandlerChainingTests: IntegrationTestBase {
     override class var platforms: Set<TargetPlatform> { TargetPlatform.machExceptionHosts }
 
@@ -283,6 +300,8 @@ final class CppTests: IntegrationTestBase {
     }
 
     func testRethrowPreservesOriginalThrowSite() throws {
+        // The original throw site is not on the stack at terminate, so only the __cxa_throw hook can record it.
+        try skipWhereTheCxaThrowHookCannotInstall()
         try launchAndCrash(.cpp_rethrowCaughtCpp)
 
         let raw = try readCrashReport { $0.crash.error.type == .cppException }
@@ -302,6 +321,8 @@ final class CppTests: IntegrationTestBase {
     }
 
     func testRethrowOnBackgroundThreadPreservesOriginalThrowSite() throws {
+        // The original throw site is not on the stack at terminate, so only the __cxa_throw hook can record it.
+        try skipWhereTheCxaThrowHookCannotInstall()
         // The monitor is enabled on the main thread, so this checks that other threads record their throw sites.
         try launchAndCrash(.cpp_rethrowCaughtCppBackgroundThread)
 
@@ -322,6 +343,8 @@ final class CppTests: IntegrationTestBase {
     }
 
     func testRethrowOnWorkerPreservesThrowingThreadsOriginalSite() throws {
+        // The original throw site is not on the stack at terminate, so only the __cxa_throw hook can record it.
+        try skipWhereTheCxaThrowHookCannotInstall()
         try launchAndCrash(.cpp_rethrowOnWorker)
 
         let raw = try readCrashReport { $0.crash.error.type == .cppException }
@@ -359,6 +382,21 @@ final class CppTests: IntegrationTestBase {
         XCTAssertFalse(
             symbols.contains(where: isCppCrashSymbol),
             "Expected the saved exception backtrace to exclude the earlier caught exception’s throw site: \(symbols)")
+    }
+
+    func testTerminateInsideCatchReportsTheThrowSite() throws {
+        // By the time terminate runs the throw site has been unwound off the stack, so the backtrace the
+        // __cxa_throw hook captured at the throw is the only thing that can name it; the terminate-time
+        // fallback cursor sees the catch block instead. This is what shows the hook installed.
+        try skipWhereTheCxaThrowHookCannotInstall()
+        try launchAndCrash(.cpp_terminateInsideCatch)
+
+        let rawReport = try readCrashReport { $0.crash.error.type == .cppException }
+        try rawReport.validate()
+        XCTAssertEqual(rawReport.crash.error.type, .cppException)
+
+        let topSymbol = rawReport.crash.lastExceptionBacktrace?.contents.compactMap(\.symbolName).first
+        XCTAssertTrue(isCppCrashSymbol(topSymbol), "top frame is \(topSymbol ?? "nil")")
     }
 
     func testTerminateWithoutActiveExceptionAfterCaughtCppUsesTerminateContext() throws {
