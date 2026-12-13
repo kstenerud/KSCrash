@@ -121,12 +121,21 @@ static atomic_bool g_installed = false;
  *  opens it: its store publishes only corpse captures. */
 static atomic_bool g_acceptsReports = false;
 
-/** Why the install failed, or KSCrashInstallErrorNone while none has. A failed install is final:
- *  what fails one is the configuration or the device, and neither changes by asking again, so a
- *  later call returns the same failure rather than spend the app's launch time failing again.
- *  Written only by an install call, which its callers already run one at a time.
+/** Why the install failed, with code KSCrashInstallErrorNone while none has. A failed install is
+ *  final: what fails one is the configuration or the device, and neither changes by asking again,
+ *  so a later call returns the same failure rather than spend the app's launch time failing again.
+ *  Written only by an install call, which its callers already run one at a time. Its strings are
+ *  copies that nothing frees, since the failure is kept for the life of the process.
  */
-static KSCrashInstallErrorCode g_installFailure = KSCrashInstallErrorNone;
+static KSCrashInstallFailure g_installFailure = { .code = KSCrashInstallErrorNone };
+
+/** How many install calls have returned g_installFailure: 0 while none has failed, 1 once the
+ *  failing call has, and one more for each call after it. Atomic, and set to 1 only once
+ *  g_installFailure is whole, because any thread may ask why the install failed: this is what
+ *  keeps it from reading the failure while the failing call is still filling it in. The count
+ *  lives here and not in g_installFailure, which no later call writes.
+ */
+static atomic_int g_installFailureCallCount = 0;
 
 // Extension mode only: where a finished report is renamed to once written. The store itself
 // writes into a staging directory below it, so a report is never visible to the app's ingest
@@ -558,10 +567,59 @@ static bool isBuiltInMonitorTableID(const char *monitorID)
 
 static void uninstallPluginMonitors(void);
 
+/** Fills in why an install step failed.
+ *
+ * @param failure The install call's failure, or NULL when the caller keeps none.
+ *
+ * @param code What failed.
+ *
+ * @param path The path the failure is about, or NULL. Copied.
+ *
+ * @param systemError The errno of the system call that failed, or 0.
+ *
+ * @param monitorID The id of the monitor the failure is about, or NULL. Copied.
+ *
+ * @return `code`, so a step fails in one statement.
+ */
+static KSCrashInstallErrorCode failInstall(KSCrashInstallFailure *failure, KSCrashInstallErrorCode code,
+                                           const char *path, int systemError, const char *monitorID)
+{
+    if (failure != NULL) {
+        failure->code = code;
+        failure->path = path != NULL ? strdup(path) : NULL;
+        failure->systemError = systemError;
+        failure->monitorID = monitorID != NULL ? strdup(monitorID) : NULL;
+    }
+    return code;
+}
+
+/** Fills in the failure of an install step whose path does not fit its buffer. The failure
+ *  keeps the whole path, which is why it is built here and not taken from that buffer.
+ *
+ * @param failure The install call's failure, or NULL when the caller keeps none.
+ *
+ * @param directory The directory the path is in.
+ *
+ * @param name The rest of the path, below `directory`.
+ *
+ * @return KSCrashInstallErrorPathTooLong.
+ */
+static KSCrashInstallErrorCode failInstallWithLongPath(KSCrashInstallFailure *failure, const char *directory,
+                                                       const char *name)
+{
+    char *path = NULL;
+    if (asprintf(&path, "%s/%s", directory, name) < 0) {
+        path = NULL;
+    }
+    KSCrashInstallErrorCode code = failInstall(failure, KSCrashInstallErrorPathTooLong, path, 0, NULL);
+    free(path);
+    return code;
+}
+
 // false when the plugin count exceeds the cap or the registry refuses one (an id already
 // registered, say): nothing stays registered then, and the install fails rather than
-// silently dropping the coverage the caller configured.
-static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count)
+// silently dropping the coverage the caller configured. `failure` receives why, and may be NULL.
+static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count, KSCrashInstallFailure *failure)
 {
     g_pluginCount = 0;
     if (apis == NULL || count <= 0) {
@@ -569,6 +627,7 @@ static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count)
     }
     if (count > KSC_MAX_PLUGINS) {
         KSLOG_ERROR("%d plugins exceed the %d cap; failing the install", count, KSC_MAX_PLUGINS);
+        failInstall(failure, KSCrashInstallErrorCouldNotRegisterPlugin, NULL, 0, NULL);
         return false;
     }
     for (int i = 0; i < count; i++) {
@@ -576,6 +635,7 @@ static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count)
         if (!kscm_addPluginMonitor(&g_plugins[i])) {
             const char *id = g_plugins[i].monitorId != NULL ? g_plugins[i].monitorId(g_plugins[i].context) : NULL;
             KSLOG_ERROR("The registry refused plugin \"%s\"; failing the install", id != NULL ? id : "<unset>");
+            failInstall(failure, KSCrashInstallErrorCouldNotRegisterPlugin, NULL, 0, id);
             uninstallPluginMonitors();
             return false;
         }
@@ -764,8 +824,9 @@ static bool setStoreDataProtectionNone(void)
 
 /** Fill any unset report store paths with their defaults under installPath.
  *  Shared by both install entry points so a store configured either way scans the same layout.
+ *  `failure` receives why, when it fails.
  */
-static KSCrashInstallErrorCode resolveStoreConfigDefaults(const char *const installPath)
+static KSCrashInstallErrorCode resolveStoreConfigDefaults(const char *const installPath, KSCrashInstallFailure *failure)
 {
     char path[KSFU_MAX_PATH_LENGTH];
 
@@ -783,11 +844,11 @@ static KSCrashInstallErrorCode resolveStoreConfigDefaults(const char *const inst
     for (size_t i = 0; i < sizeof(storeDirectories) / sizeof(storeDirectories[0]); i++) {
         if (snprintf(path, sizeof(path), "%s/%s", installPath, storeDirectories[i].folder) >= (int)sizeof(path)) {
             KSLOG_ERROR("%s path is too long.", storeDirectories[i].folder);
-            return KSCrashInstallErrorPathTooLong;
+            return failInstallWithLongPath(failure, installPath, storeDirectories[i].folder);
         }
         *storeDirectories[i].field = strdup(path);
         if (*storeDirectories[i].field == NULL) {
-            return KSCrashInstallErrorCouldNotInitializeStore;
+            return failInstall(failure, KSCrashInstallErrorCouldNotInitializeStore, NULL, ENOMEM, NULL);
         }
     }
 
@@ -807,25 +868,38 @@ static KSCrashInstallErrorCode earlierInstallResult(void)
         KSLOG_DEBUG("Crash reporter already installed.");
         return KSCrashInstallErrorAlreadyInstalled;
     }
-    if (g_installFailure != KSCrashInstallErrorNone) {
-        KSLOG_ERROR("The install already failed (%d); not trying again.", g_installFailure);
+    if (g_installFailure.code != KSCrashInstallErrorNone) {
+        int callCount = atomic_fetch_add(&g_installFailureCallCount, 1) + 1;
+        KSLOG_ERROR("The install already failed (%d); not trying again (install call %d).", g_installFailure.code,
+                    callCount);
     }
-    return g_installFailure;
+    return g_installFailure.code;
 }
 
-/** Records a failed install as final and uninstalls whatever it registered. */
-static KSCrashInstallErrorCode finishInstall(KSCrashInstallErrorCode result)
+/** Ends an install call. A failed one is recorded as final, with what its failing step filled
+ *  in, and whatever it registered is uninstalled.
+ *
+ * @param result What the install returned.
+ *
+ * @param failure What the failing step filled in. Taken over: its strings are kept.
+ *
+ * @return `result`.
+ */
+static KSCrashInstallErrorCode finishInstall(KSCrashInstallErrorCode result, KSCrashInstallFailure failure)
 {
     if (result != KSCrashInstallErrorNone) {
         uninstallMonitors();
-        g_installFailure = result;
+        failure.code = result;
+        g_installFailure = failure;
+        atomic_store(&g_installFailureCallCount, 1);
     }
     return result;
 }
 
-static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCConfiguration *configuration);
+static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCConfiguration *configuration,
+                                       KSCrashInstallFailure *failure);
 static KSCrashInstallErrorCode installForCorpseReporting(const char *const installPath, KSCrashMonitorAPI *pluginAPIs,
-                                                         int pluginCount);
+                                                         int pluginCount, KSCrashInstallFailure *failure);
 
 KSCrashInstallErrorCode kscrash_install(const char *const installPath, KSCrashCConfiguration *configuration)
 {
@@ -834,7 +908,9 @@ KSCrashInstallErrorCode kscrash_install(const char *const installPath, KSCrashCC
     if (earlier != KSCrashInstallErrorNone) {
         return earlier;
     }
-    return finishInstall(install(installPath, configuration));
+    KSCrashInstallFailure failure = { .code = KSCrashInstallErrorNone };
+    KSCrashInstallErrorCode result = install(installPath, configuration, &failure);
+    return finishInstall(result, failure);
 }
 
 KSCrashInstallErrorCode kscrash_installForCorpseReporting(const char *const installPath, KSCrashMonitorAPI *pluginAPIs,
@@ -845,14 +921,28 @@ KSCrashInstallErrorCode kscrash_installForCorpseReporting(const char *const inst
     if (earlier != KSCrashInstallErrorNone) {
         return earlier;
     }
-    return finishInstall(installForCorpseReporting(installPath, pluginAPIs, pluginCount));
+    KSCrashInstallFailure failure = { .code = KSCrashInstallErrorNone };
+    KSCrashInstallErrorCode result = installForCorpseReporting(installPath, pluginAPIs, pluginCount, &failure);
+    return finishInstall(result, failure);
 }
 
-static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCConfiguration *configuration)
+bool kscrash_getInstallFailure(KSCrashInstallFailure *failure)
+{
+    int callCount = atomic_load(&g_installFailureCallCount);
+    if (callCount == 0) {
+        return false;
+    }
+    *failure = g_installFailure;
+    failure->callCount = callCount;
+    return true;
+}
+
+static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCConfiguration *configuration,
+                                       KSCrashInstallFailure *failure)
 {
     if (installPath == NULL) {
         KSLOG_ERROR("Invalid parameters: installPath is NULL.");
-        return KSCrashInstallErrorInvalidParameter;
+        return failInstall(failure, KSCrashInstallErrorInvalidParameter, NULL, 0, NULL);
     }
 
     handleConfiguration(configuration);
@@ -862,11 +952,13 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     char path[KSFU_MAX_PATH_LENGTH];
     if (snprintf(path, sizeof(path), "%s/" KSCRS_DEFAULT_DATA_FOLDER, installPath) >= (int)sizeof(path)) {
         KSLOG_ERROR("Data path is too long.");
-        return KSCrashInstallErrorPathTooLong;
+        return failInstallWithLongPath(failure, installPath, KSCRS_DEFAULT_DATA_FOLDER);
     }
     if (ksfu_makePath(path) == false) {
+        // errno is read before the log, which may change it.
+        KSCrashInstallErrorCode code = failInstall(failure, KSCrashInstallErrorCouldNotCreatePath, path, errno, NULL);
         KSLOG_ERROR("Could not create path: %s", path);
-        return KSCrashInstallErrorCouldNotCreatePath;
+        return code;
     }
     // Everything under the install path is read and written before the first unlock after a
     // reboot when the app launches in the background then, and a crash in that launch is one
@@ -878,7 +970,7 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     char lastRunIDPath[KSFU_MAX_PATH_LENGTH];
     if (snprintf(lastRunIDPath, sizeof(lastRunIDPath), "%s/last_run_id", path) >= (int)sizeof(lastRunIDPath)) {
         KSLOG_ERROR("last_run_id path is too long.");
-        return KSCrashInstallErrorPathTooLong;
+        return failInstallWithLongPath(failure, path, "last_run_id");
     }
     bool isProtectionSet = readsBackDataProtectionNone(installPath);
     bool isProtectionComplete = true;
@@ -899,14 +991,15 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     rotateRunID(lastRunIDFD, lastRunIDPath);
     loadDeviceID(installPath);
 
-    KSCrashInstallErrorCode pathResult = resolveStoreConfigDefaults(installPath);
+    KSCrashInstallErrorCode pathResult = resolveStoreConfigDefaults(installPath, failure);
     if (pathResult != KSCrashInstallErrorNone) {
         return pathResult;
     }
 
     KSCrashInstallErrorCode storeInitResult = kscrs_initialize(&g_reportStoreConfig);
     if (storeInitResult != KSCrashInstallErrorNone) {
-        return storeInitResult;
+        // The one thing the store's setup can fail on is creating its reports folder.
+        return failInstall(failure, storeInitResult, g_reportStoreConfig.reportsPath, errno, NULL);
     }
     if (!isProtectionSet && !setStoreDataProtectionNone()) {
         isProtectionComplete = false;
@@ -924,7 +1017,7 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     if (snprintf(g_consoleLogPath, sizeof(g_consoleLogPath), "%s/" KSCRS_DEFAULT_DATA_FOLDER "/ConsoleLog.txt",
                  installPath) >= (int)sizeof(g_consoleLogPath)) {
         KSLOG_ERROR("Console log path is too long.");
-        return KSCrashInstallErrorPathTooLong;
+        return failInstallWithLongPath(failure, installPath, KSCRS_DEFAULT_DATA_FOLDER "/ConsoleLog.txt");
     }
     if (!isProtectionSet) {
         // Truncated and rewritten every launch rather than replaced, so a log an earlier version
@@ -947,7 +1040,7 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     kscm_setFinalizeReportCallback(onFinalizeReport);
 
     setMonitors(configuration->monitors);
-    if (!setPluginMonitors(configuration->plugins.apis, configuration->plugins.length)) {
+    if (!setPluginMonitors(configuration->plugins.apis, configuration->plugins.length, failure)) {
         return KSCrashInstallErrorCouldNotRegisterPlugin;
     }
 
@@ -965,7 +1058,7 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     if (kscm_enableMonitors() == false) {
         atomic_store(&g_acceptsReports, false);
         KSLOG_ERROR("The crash monitors could not be enabled");
-        return KSCrashInstallErrorCouldNotInitializeCrashState;
+        return failInstall(failure, KSCrashInstallErrorCouldNotInitializeCrashState, NULL, 0, NULL);
     }
     kscm_notifyPostMonitorsEnabled();
     ksruncontext_init(getRunSidecarPathForRunIDCallback);
@@ -991,11 +1084,11 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
 void kscrash_thwartTailCallOptimisation(void) { KS_THWART_TAIL_CALL_OPTIMISATION }
 
 static KSCrashInstallErrorCode installForCorpseReporting(const char *const installPath, KSCrashMonitorAPI *pluginAPIs,
-                                                         int pluginCount)
+                                                         int pluginCount, KSCrashInstallFailure *failure)
 {
     if (installPath == NULL) {
         KSLOG_ERROR("Invalid parameters: installPath is NULL.");
-        return KSCrashInstallErrorInvalidParameter;
+        return failInstall(failure, KSCrashInstallErrorInvalidParameter, NULL, 0, NULL);
     }
 
     // A reporter-only process: it writes reports about other processes into its own report
@@ -1013,7 +1106,7 @@ static KSCrashInstallErrorCode installForCorpseReporting(const char *const insta
     // is written then too. Folders created below take the base folder's class.
     ksfu_makePath(installPath);
     setDataProtectionNone(installPath);
-    KSCrashInstallErrorCode pathResult = resolveStoreConfigDefaults(installPath);
+    KSCrashInstallErrorCode pathResult = resolveStoreConfigDefaults(installPath, failure);
     if (pathResult != KSCrashInstallErrorNone) {
         return pathResult;
     }
@@ -1026,17 +1119,18 @@ static KSCrashInstallErrorCode installForCorpseReporting(const char *const insta
         if (snprintf(stagingPath, sizeof(stagingPath), "%s/" KSCRS_EXTENSION_STAGING_FOLDER,
                      g_reportStoreConfig.reportsPath) >= (int)sizeof(stagingPath)) {
             KSLOG_ERROR("Staging path is too long.");
-            return KSCrashInstallErrorPathTooLong;
+            return failInstallWithLongPath(failure, g_reportStoreConfig.reportsPath, KSCRS_EXTENSION_STAGING_FOLDER);
         }
         g_publishedReportsPath = g_reportStoreConfig.reportsPath;
         g_reportStoreConfig.reportsPath = strdup(stagingPath);
         if (g_reportStoreConfig.reportsPath == NULL) {
-            return KSCrashInstallErrorCouldNotInitializeStore;
+            return failInstall(failure, KSCrashInstallErrorCouldNotInitializeStore, NULL, ENOMEM, NULL);
         }
     }
     KSCrashInstallErrorCode storeInitResult = kscrs_initialize(&g_reportStoreConfig);
     if (storeInitResult != KSCrashInstallErrorNone) {
-        return storeInitResult;
+        // The one thing the store's setup can fail on is creating its reports folder.
+        return failInstall(failure, storeInitResult, g_reportStoreConfig.reportsPath, errno, NULL);
     }
     setStoreDataProtectionNone();
     // Whatever a previous extension process left in staging is a report it never finished
@@ -1045,7 +1139,7 @@ static KSCrashInstallErrorCode installForCorpseReporting(const char *const insta
 
     kscm_setEventCallbackWithResult(onExceptionEvent);
 
-    if (!setPluginMonitors(pluginAPIs, pluginCount)) {
+    if (!setPluginMonitors(pluginAPIs, pluginCount, failure)) {
         return KSCrashInstallErrorCouldNotRegisterPlugin;
     }
     // Plugins are excluded from the "any crash monitor active" verdict by design, and a
@@ -1201,8 +1295,10 @@ kscrash_testcode_exchangeInstallState(bool installed, KSCrashInstallErrorCode fa
 {
     *wasInstalled = atomic_exchange(&g_installed, installed);
     atomic_store(&g_acceptsReports, installed);
-    KSCrashInstallErrorCode previous = g_installFailure;
-    g_installFailure = failure;
+    KSCrashInstallErrorCode previous = g_installFailure.code;
+    g_installFailure = (KSCrashInstallFailure) { .code = failure };
+    // As if the call that failed has just returned.
+    atomic_store(&g_installFailureCallCount, failure != KSCrashInstallErrorNone ? 1 : 0);
     return previous;
 }
 
@@ -1292,7 +1388,7 @@ void kscrash_testcode_setMonitors(KSCrashMonitorType monitorTypes)
 __attribute__((unused))  // For tests. Declared as extern in TestCase
 bool kscrash_testcode_setPluginMonitors(KSCrashMonitorAPI *apis, int count)
 {
-    return setPluginMonitors(apis, count);
+    return setPluginMonitors(apis, count, NULL);
 }
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase

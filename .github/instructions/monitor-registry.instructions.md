@@ -98,6 +98,28 @@ them. When a decision changes or a new one is made, it is recorded here.
   running and no entry points at a plugin object its caller releases. Rejected:
   a retry path, which needed the previous attempt's strings freed and built-ins
   re-added without tripping the duplicate-id refusal, and which nothing used.
+- **The install's error carries what the failing step knew.** A step that fails
+  knows more than its code: the path, the errno, the plugin's id. It used to
+  log that and return the code alone. The failure the C install already keeps
+  as final is now a record (`KSCrashInstallFailure`: code, path, errno, monitor
+  id), filled in by the failing step and read with `kscrash_getInstallFailure`.
+  The install calls still return the code. The record also counts the install
+  calls that have got it (`callCount`), so a caller can tell a call that failed
+  from a call that was answered with the earlier failure and did not run: the
+  first is 1, and Swift throws anything later as
+  `InstallError.failedEarlier(first, call:)`. The count is the one part that
+  changes, so it is an atomic of its own and the getter copies the record out,
+  where a pointer to the record would let a reader race a later install call.
+  Swift's `InstallError` is built from the record: its cases carry those values
+  and it describes itself in one sentence, so logging the error is enough. A path that is too long is kept whole, built on the heap, since the
+  buffer it did not fit cannot hold it. `ksfu_makePath` and `kscrs_initialize`
+  leave errno as the failing call's, so the step reads it. A path case that
+  arrives without its path becomes `.unknown` with the raw code, never an empty
+  string. The two codes no install returned (`CouldNotInitializeMemory`,
+  `CouldNotSetLogFilename`) are gone. Rejected: an out-parameter on the install
+  calls, whose strings the caller would have to own, when the failure already
+  lives for the process. Still to come with the monitor-base refactor: which
+  monitor did not start, once enabling returns that.
 - **Removal is a test seam.** The install fixes the monitors for the whole run
   (#1042), so an entry is written once and never changes in an app. An entry that
   `kscm_removeMonitor` frees can be reused while a reader is looking at it, which
@@ -282,9 +304,9 @@ them. When a decision changes or a new one is made, it is recorded here.
   every report does and the backend symbolicates, so the in-process symbol
   lookup goes. A profile is always a report of its own, never part of a crash
   report: a run has many reports.
-- **An install failure is reported through the error the install throws.** The
-  error carries what the app needs to log it. Recording the failure on the run
-  summary is on hold.
+- **Recording an install failure on the run summary is on hold.** The failure
+  reaches the app through the error the install throws (see "The install's
+  error carries what the failing step knew").
 - **Enabling reports whether the monitor started, for plugins and built-ins
   alike, with the monitor-base refactor,** since the table's `setEnabled` is
   implemented by every monitor. A monitor that failed

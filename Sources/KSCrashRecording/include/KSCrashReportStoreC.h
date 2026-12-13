@@ -90,6 +90,8 @@ bool kscrs_parseReportFilename(const char *filename, char *reportIDBuffer);
 /** Initialize the report store.
  *
  * @param configuration The store configuretion (e.g. reports path, app name etc).
+ *
+ * @return KSCrashInstallErrorNone on success. On failure errno says why.
  */
 KSCrashInstallErrorCode kscrs_initialize(const KSCrashReportStoreCConfiguration *const configuration);
 
