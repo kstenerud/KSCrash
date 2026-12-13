@@ -381,8 +381,8 @@ static void deallocExceptionHandler(ExceptionContext *ctx)
     KSLOG_DEBUG("Thread %s: Deallocating exception handler", ctx->threadName);
 
     mach_port_t exceptionPort = ctx->exceptionPort;
-    // Compared by pthread, not by machThread: the installer stores machThread after pthread_create
-    // returns, and nothing orders that store before this thread's read.
+    // Compared by pthread: on the handler's own thread posixThread reads as that thread or as 0, and
+    // neither cancels. A machThread that read as 0 there would have cancelled the thread itself.
     pthread_t posixThread = ctx->posixThread;
     memset(ctx, 0, sizeof(*ctx));
 
@@ -543,15 +543,15 @@ static void *exceptionHandlerThreadMain(void *data)
             break;
         }
         if (kr != KERN_SUCCESS && (kr & ~MACH_MSG_MASK) != MACH_RCV_BODY_ERROR) {
-            // No message arrived, so there is nothing to report or reply to, and the buffer still holds
-            // the last request, which may be one already declined. Returning alone would leave the
+            // Nothing usable arrived, so there is nothing to report or reply to, and the buffer may still
+            // hold the last request, possibly one already declined. Returning alone would leave the
             // task's exception ports naming a port no thread reads, and the next fault would wait on it
             // forever. So the original ports go back, and destroying this port fails any message still
             // queued on it, which sends that fault on to the signal handler.
             KSLOG_DEBUG("Thread %s: Receive failed, stopping the handler", ctx->threadName);
             // Once the other handler has taken the monitor down, the ports may already belong to
-            // someone registered since, so only a monitor still installed puts the originals back.
-            if (g_state.installedState == KSCM_Installed) {
+            // someone registered since, so they are left alone then.
+            if (g_state.installedState != KSCM_Uninstalled) {
                 restoreOriginalExceptionPorts();
             }
             deallocExceptionHandler(ctx);
@@ -748,7 +748,7 @@ __attribute__((unused))  // For tests. Declared as extern in the test case.
 bool kscm_machexception_testcode_uninstall(void)
 {
 #if KSCRASH_HAS_MACH
-    // The primary first: its port is the one registered, and its thread puts the original ports back.
+    // The primary first: its port is the one registered.
     static const int handlers[] = { kContextIdxPrimary, kContextIdxSecondary };
     for (size_t i = 0; i < sizeof(handlers) / sizeof(handlers[0]); i++) {
         const mach_port_t port = g_state.contexts[handlers[i]].exceptionPort;

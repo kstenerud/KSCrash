@@ -28,16 +28,16 @@ them. When a decision changes or a new one is made, it is recorded here.
   the app spawned that faults sends its exception here. Handling it wrote a
   fatal report about the parent and turned the parent's Mach and signal
   monitors off.
-- **A receive that delivers no message stops the handler without a report.**
-  The buffer then still holds the last request, which may be one already
-  declined. The handler puts the original ports back and destroys its port,
-  which fails any message still queued on it and sends that fault on to the
-  signal handler. Returning without that would leave the task's ports naming
-  a port no thread reads, and the next fault would wait on it forever. Once
-  the other handler has taken the monitor down, the ports are left alone: they
-  may belong to someone registered since. A body
-  error is not one of these failures: its header arrived and a faulting thread
-  waits on the reply, so it is declined like another process's exception.
+- **A failed receive stops the handler without a report.** Nothing usable
+  arrived, and the buffer may still hold the last request, possibly one
+  already declined. The handler puts the original ports back and destroys its
+  port, which fails any message still queued on it and sends that fault on to
+  the signal handler. Returning without that would leave the task's ports
+  naming a port no thread reads, and the next fault would wait on it forever.
+  Once the other handler has taken the monitor down, the ports are left alone:
+  they may belong to someone registered since. A body error is not one of
+  these failures: its header arrived and a faulting thread waits on the reply,
+  so it is declined like another process's exception.
 - **The fault signals are unblocked before the handler replies.** `abort()`
   blocks every signal process-wide before raising `SIGABRT`, and a thread that
   faults meanwhile is handed a signal it cannot take once the exception is
@@ -54,5 +54,6 @@ them. When a decision changes or a new one is made, it is recorded here.
   kill the process for.
 - **Restoring an inherited classic port is left as it is.** An Enhanced Security
   process that inherited a port registered with a classic behavior is killed
-  when the handler restores it, after the report is written. Nothing cheap at
-  crash time says whether the process is under the restrictions.
+  when the handler restores it: after the report is written, or, after a
+  failed receive, with no report at all. Nothing cheap at crash time says
+  whether the process is under the restrictions.
