@@ -32,7 +32,7 @@ import KSCrashSwiftCore
 /// The disk monitor: records total and free storage on reports.
 public enum DiskMonitor {
     /// Register in `InstallConfiguration.plugins`. Storage sizes are recorded
-    /// when the monitor is enabled and re-sampled periodically, and free
+    /// when the monitor is installed and re-sampled periodically, and free
     /// storage is refreshed at event time so a report carries the value from
     /// its own moment.
     public static func plugin() -> any MonitorPlugin { DiskMonitorPlugin() }
@@ -50,10 +50,9 @@ private final class DiskMonitorPlugin: MonitorPlugin, @unchecked Sendable {
     }
     private let state = UnfairLock(State())
 
-    /// The last state the system set, read by the poller and the `isEnabled`
-    /// slot. The system holds the plugin's enabled state itself and never asks
-    /// this one on the crash path.
-    private let enabled = AtomicFlag()
+    /// Set between install and uninstall, for the poller: a fire already in
+    /// flight when the poller is stopped checks it and does nothing.
+    private let isRunning = AtomicFlag()
 
     init() {
         api = .allocate(capacity: 1)
@@ -63,11 +62,11 @@ private final class DiskMonitorPlugin: MonitorPlugin, @unchecked Sendable {
         kscma_initAPI(api)
         api.pointee.monitorId = { _ in DiskMonitorPlugin.monitorID }
         api.pointee.monitorFlags = { _ in MonitorFlags.plugin }
-        api.pointee.setEnabled = { enabled, context in
-            context.map { DiskMonitorPlugin.from($0).setEnabled(enabled) }
+        api.pointee.onInstall = { context in
+            context.map { DiskMonitorPlugin.from($0).install() } ?? false
         }
-        api.pointee.isEnabled = { context in
-            context.map { DiskMonitorPlugin.from($0).enabled.value } ?? false
+        api.pointee.onUninstall = { context in
+            context.map { DiskMonitorPlugin.from($0).uninstall() }
         }
         // Runs inside the crash handler, so it is C.
         api.pointee.addContextualInfoToEvent = kscm_system_refreshFreeStorageAtEvent
@@ -83,25 +82,30 @@ private final class DiskMonitorPlugin: MonitorPlugin, @unchecked Sendable {
         Unmanaged<DiskMonitorPlugin>.fromOpaque(context).takeUnretainedValue()
     }
 
-    private func setEnabled(_ enabled: Bool) {
+    private func install() -> Bool {
         state.withLock { state in
-            guard enabled != self.enabled.value else { return }
-            self.enabled.value = enabled
-            if enabled {
+            guard !isRunning.value else { return }
+            isRunning.value = true
+            Self.record()
+            // The guard covers a fire already in flight when the poller is
+            // stopped by an uninstall.
+            let poller = Poller(every: 60, queue: DispatchQueue(label: "com.kscrash.diskmonitor", qos: .utility)) {
+                [weak self] in
+                guard let self, self.isRunning.value else { return }
                 Self.record()
-                // The guard covers a fire already in flight when the poller
-                // is stopped on disable.
-                let poller = Poller(every: 60, queue: DispatchQueue(label: "com.kscrash.diskmonitor", qos: .utility)) {
-                    [weak self] in
-                    guard let self, self.enabled.value else { return }
-                    Self.record()
-                }
-                poller?.start()
-                state.poller = poller
-            } else {
-                state.poller?.stop()
-                state.poller = nil
             }
+            poller?.start()
+            state.poller = poller
+        }
+        return true
+    }
+
+    private func uninstall() {
+        state.withLock { state in
+            guard isRunning.value else { return }
+            isRunning.value = false
+            state.poller?.stop()
+            state.poller = nil
         }
     }
 

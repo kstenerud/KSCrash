@@ -74,7 +74,7 @@ import XCTest
             XCTAssertEqual(flags, .plugin)
         }
 
-        /// The system holds a plugin's enabled state, so these drive the bridge through a registry
+        /// The system holds whether a monitor is running, so these drive the bridge through a registry
         /// the way install does. A list of its own keeps the shared bridge out of the process-wide
         /// registry, which the end-to-end test below registers it in after install.
         private func withRegisteredBridge(_ body: (inout KSCrashMonitorAPIList) -> Void) {
@@ -87,31 +87,31 @@ import XCTest
         func testEnableDisable() {
             withRegisteredBridge { list in
                 let id = MetricKitMonitor.id
-                XCTAssertFalse(kscmr_isMonitorEnabled(&list, id))
+                XCTAssertFalse(kscmr_isMonitorRunning(&list, id))
 
-                kscmr_setMonitorEnabled(&list, id, true)
-                XCTAssertTrue(kscmr_isMonitorEnabled(&list, id))
+                kscmr_installMonitor(&list, id)
+                XCTAssertTrue(kscmr_isMonitorRunning(&list, id))
 
-                kscmr_setMonitorEnabled(&list, id, false)
-                XCTAssertFalse(kscmr_isMonitorEnabled(&list, id))
+                kscmr_uninstallMonitor(&list, id)
+                XCTAssertFalse(kscmr_isMonitorRunning(&list, id))
             }
         }
 
         func testIdempotentEnable() {
             withRegisteredBridge { list in
                 let id = MetricKitMonitor.id
-                kscmr_setMonitorEnabled(&list, id, true)
-                kscmr_setMonitorEnabled(&list, id, true)
-                XCTAssertTrue(kscmr_isMonitorEnabled(&list, id))
+                kscmr_installMonitor(&list, id)
+                kscmr_installMonitor(&list, id)
+                XCTAssertTrue(kscmr_isMonitorRunning(&list, id))
 
-                kscmr_setMonitorEnabled(&list, id, false)
-                kscmr_setMonitorEnabled(&list, id, false)
-                XCTAssertFalse(kscmr_isMonitorEnabled(&list, id))
+                kscmr_uninstallMonitor(&list, id)
+                kscmr_uninstallMonitor(&list, id)
+                XCTAssertFalse(kscmr_isMonitorRunning(&list, id))
             }
         }
 
         func testMonitorPlugin() {
-            XCTAssertTrue(Self.bridge.isInstalled)
+            XCTAssertTrue(Self.bridge.isRegistered)
         }
 
         // MARK: - End-to-End Report Storage
@@ -151,7 +151,7 @@ import XCTest
             // table; adding it to the live registry re-runs `init`, this time with the real
             // exception-handling callbacks the install brought up (see kscm_addPluginMonitor).
             monitortest_addPlugin(bridge.api)
-            monitortest_setEnabled(MetricKitMonitor.id, true)
+            monitortest_install(MetricKitMonitor.id)
             return reports
         }()
 

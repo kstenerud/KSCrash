@@ -98,46 +98,49 @@ static bool beginChange(KSCrashMonitorAPIList *monitorList)
 static void endChange(KSCrashMonitorAPIList *monitorList) { atomic_store(&monitorList->isChanging, false); }
 
 /** Refuses a change to monitors that are fixed for the run. An app's install adds its monitors
- *  and then enables them, once, so real code never gets here: it is a caller's mistake.
+ *  and then installs them, once, so real code never gets here: it is a caller's mistake.
  */
 static void refuseFixed(const char *change)
 {
-    KSLOG_ERROR("The monitors are fixed for the run once they are enabled. Skipping %s.", change);
+    KSLOG_ERROR("The monitors are fixed for the run once they are installed. Skipping %s.", change);
     assert(!g_misuseAsserts);
 }
 
-/** Whether the monitor is enabled. The system holds a plugin's state, so a plugin is never asked;
- *  a built-in is, because it reports a handler that failed to install.
+/** Whether the monitor is running. The system holds this for every monitor, so no monitor
+ *  is asked.
  */
-static bool isEnabled(KSCrashMonitorEntry *entry)
+static bool isRunning(KSCrashMonitorEntry *entry) { return atomic_load(&entry->isRunning); }
+
+/** Installs the monitor, unless it is already running.
+ *
+ *  A monitor counts as running only once its onInstall has returned true, so a crash handler
+ *  never runs the hook of a monitor that is part way through starting, or of one that could
+ *  not start. Installing happens once, from one thread, so the check and the change need not
+ *  be one atomic step.
+ */
+static void install(KSCrashMonitorEntry *entry)
 {
-    return entry->kind == KSCrashMonitorKindBuiltIn ? entry->api.isEnabled(entry->api.context)
-                                                    : atomic_load(&entry->isEnabled);
+    if (atomic_load(&entry->isRunning)) {
+        return;
+    }
+    if (entry->api.onInstall == NULL || entry->api.onInstall(entry->api.context)) {
+        atomic_store(&entry->isRunning, true);
+    }
 }
 
-/** Sets the monitor's enabled state. A plugin's state is the system's, and the plugin hears about
- *  it only when it changes. A built-in is always told, and keeps its own state.
+/** Uninstalls the monitor, if it is running.
  *
- *  A plugin is enabled only once it has finished starting, and stops being enabled before it
- *  starts stopping, so a crash handler never runs its hook against a half-started or half-stopped
- *  plugin. Enabling happens once, from one thread, so the check and the change need not be one
- *  atomic step.
+ *  It stops counting as running before its onUninstall is called, so a crash handler never
+ *  runs the hook of a monitor that is part way through stopping. The exchange is what makes
+ *  this safe to reach twice, and from inside a crash handler.
  */
-static void setEnabled(KSCrashMonitorEntry *entry, bool enabled)
+static void uninstall(KSCrashMonitorEntry *entry)
 {
-    if (entry->kind == KSCrashMonitorKindBuiltIn) {
-        entry->api.setEnabled(enabled, entry->api.context);
+    if (!atomic_exchange(&entry->isRunning, false)) {
         return;
     }
-    if (atomic_load(&entry->isEnabled) == enabled) {
-        return;
-    }
-    if (enabled) {
-        entry->api.setEnabled(true, entry->api.context);
-        atomic_store(&entry->isEnabled, true);
-    } else {
-        atomic_store(&entry->isEnabled, false);
-        entry->api.setEnabled(false, entry->api.context);
+    if (entry->api.onUninstall != NULL) {
+        entry->api.onUninstall(entry->api.context);
     }
 }
 
@@ -205,7 +208,7 @@ static bool addMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorA
     strlcpy(entry->monitorId, reportedId, sizeof(entry->monitorId));
     entry->flags = flags;
     entry->kind = kind;
-    atomic_store(&entry->isEnabled, false);
+    atomic_store(&entry->isRunning, false);
     atomic_store_explicit(&entry->state, KSCrashMonitorEntryLive, memory_order_release);
     endChange(monitorList);
 
@@ -232,7 +235,7 @@ void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const char *monitor
     if (entry != NULL) {
         // Out of readers' sight before it stops, so the crash path never runs a stopping monitor.
         atomic_store(&entry->state, KSCrashMonitorEntryClaimed);
-        setEnabled(entry, false);
+        uninstall(entry);
         atomic_store(&entry->state, KSCrashMonitorEntryFree);
     }
     endChange(monitorList);
@@ -241,10 +244,11 @@ void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const char *monitor
 void kscmr_removeAllMonitors(KSCrashMonitorAPIList *monitorList)
 {
     // This is how an install that failed takes back what it registered, and such an install
-    // has nothing running: it failed before enabling, or its enable pass left nothing on.
+    // has nothing running: it failed before installing its monitors, or that pass left none
+    // running.
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry != NULL && isEnabled(entry)) {
+        if (entry != NULL && isRunning(entry)) {
             refuseFixed("the removal of every monitor");
             return;
         }
@@ -256,7 +260,7 @@ void kscmr_removeAllMonitors(KSCrashMonitorAPIList *monitorList)
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
         if (entry != NULL) {
             atomic_store(&entry->state, KSCrashMonitorEntryClaimed);
-            setEnabled(entry, false);
+            uninstall(entry);
             atomic_store(&entry->state, KSCrashMonitorEntryFree);
         }
     }
@@ -271,10 +275,10 @@ const KSCrashMonitorAPI *kscmr_getMonitor(KSCrashMonitorAPIList *monitorList, co
     return entry != NULL ? &entry->api : NULL;
 }
 
-bool kscmr_isMonitorEnabled(KSCrashMonitorAPIList *monitorList, const char *monitorId)
+bool kscmr_isMonitorRunning(KSCrashMonitorAPIList *monitorList, const char *monitorId)
 {
     KSCrashMonitorEntry *entry = entryForId(monitorList, monitorId);
-    return entry != NULL && isEnabled(entry);
+    return entry != NULL && isRunning(entry);
 }
 
 size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashStitchableMonitor *buffer,
@@ -292,15 +296,15 @@ size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashS
     return count;
 }
 
-#pragma mark - Enabling
+#pragma mark - Installing
 
-bool kscmr_enableMonitors(KSCrashMonitorAPIList *monitorList)
+bool kscmr_installMonitors(KSCrashMonitorAPIList *monitorList)
 {
-    // Fixed before the first monitor is told, so an add made from a monitor's own enable
-    // callback cannot land in an entry this pass has already gone by, where nothing would
-    // ever enable it.
+    // Fixed before the first monitor is told, so an add made from a monitor's own onInstall
+    // cannot land in an entry this pass has already gone by, where nothing would ever
+    // install it.
     if (atomic_exchange(&monitorList->isFixed, true)) {
-        refuseFixed("a second enable pass");
+        refuseFixed("a second install of the monitors");
         return false;
     }
 
@@ -324,80 +328,96 @@ bool kscmr_enableMonitors(KSCrashMonitorAPIList *monitorList)
         if (entry == NULL) {
             continue;
         }
-        setEnabled(entry, !(isDebuggerUnsafe && (entry->flags & KSCrashMonitorFlagDebuggerUnsafe)));
-        const bool enabled = isEnabled(entry);
+        if (!(isDebuggerUnsafe && (entry->flags & KSCrashMonitorFlagDebuggerUnsafe))) {
+            install(entry);
+        }
+        const bool running = isRunning(entry);
         if (!(entry->flags & KSCrashMonitorFlagPlugin)) {
             hasCountedMonitor = true;
-            anyMonitorActive |= enabled;
+            anyMonitorActive |= running;
         }
-        KSLOG_DEBUG("Monitor %s is now %sabled.", entry->monitorId, enabled ? "en" : "dis");
+        KSLOG_DEBUG("Monitor %s is %srunning.", entry->monitorId, running ? "" : "not ");
     }
 
     if (hasCountedMonitor && !anyMonitorActive) {
         // None of the monitors that count could start, which fails the caller's install. What
         // did start (the plugins) is stopped again, so the pass leaves nothing running and the
         // install can take the monitors back out.
-        kscmr_disableAllMonitors(monitorList);
+        kscmr_uninstallAllMonitors(monitorList);
     }
 
     return anyMonitorActive;
 }
 
-void kscmr_setMonitorEnabled(KSCrashMonitorAPIList *monitorList, const char *monitorId, bool enabled)
+void kscmr_installMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId)
 {
     KSCrashMonitorEntry *entry = entryForId(monitorList, monitorId);
     if (entry == NULL) {
         return;
     }
-    if (enabled && (entry->flags & KSCrashMonitorFlagDebuggerUnsafe) && ksdebug_isBeingTraced()) {
-        enabled = false;
+    if ((entry->flags & KSCrashMonitorFlagDebuggerUnsafe) && ksdebug_isBeingTraced()) {
+        return;
     }
-    setEnabled(entry, enabled);
+    install(entry);
 }
 
-void kscmr_notifyPostMonitorsEnabled(KSCrashMonitorAPIList *monitorList)
+void kscmr_uninstallMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId)
+{
+    KSCrashMonitorEntry *entry = entryForId(monitorList, monitorId);
+    if (entry != NULL) {
+        uninstall(entry);
+    }
+}
+
+void kscmr_notifyAllMonitorsInstalled(KSCrashMonitorAPIList *monitorList)
 {
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry != NULL && entry->api.notifyPostMonitorsEnabled != NULL && isEnabled(entry)) {
-            entry->api.notifyPostMonitorsEnabled(entry->api.context);
+        if (entry != NULL && entry->api.notifyAllMonitorsInstalled != NULL && isRunning(entry)) {
+            entry->api.notifyAllMonitorsInstalled(entry->api.context);
         }
     }
 }
 
-void kscmr_notifyPostSystemEnable(KSCrashMonitorAPIList *monitorList)
+void kscmr_notifyRunContextReady(KSCrashMonitorAPIList *monitorList)
 {
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry != NULL && isEnabled(entry)) {
-            entry->api.notifyPostSystemEnable(entry->api.context);
+        if (entry != NULL && entry->api.notifyRunContextReady != NULL && isRunning(entry)) {
+            entry->api.notifyRunContextReady(entry->api.context);
         }
     }
 }
 
-void kscmr_disableAllMonitors(KSCrashMonitorAPIList *monitorList)
+void kscmr_uninstallAllMonitors(KSCrashMonitorAPIList *monitorList)
 {
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
         if (entry != NULL) {
-            setEnabled(entry, false);
+            uninstall(entry);
         }
     }
-    KSLOG_DEBUG("All monitors have been disabled.");
+    KSLOG_DEBUG("All monitors have been uninstalled.");
 }
 
 #pragma mark - Inside a Crash Handler
 
-void kscmr_disableAsyncSafeMonitors(KSCrashMonitorAPIList *monitorList)
+void kscmr_uninstallAsyncSafeMonitors(KSCrashMonitorAPIList *monitorList)
 {
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
         // Plugins are never called from inside a crash handler.
         if (entry != NULL && entry->kind == KSCrashMonitorKindBuiltIn && (entry->flags & KSCrashMonitorFlagAsyncSafe)) {
-            entry->api.setEnabled(false, entry->api.context);
+            // Told whether or not it counts as running. A crash on another thread can land
+            // while one of these is part way through its onInstall, with its handler already
+            // in place and the system not yet counting it; that handler has to stand down too.
+            atomic_store(&entry->isRunning, false);
+            if (entry->api.onUninstall != NULL) {
+                entry->api.onUninstall(entry->api.context);
+            }
         }
     }
-    KSLOG_DEBUG("Async-safe monitors have been disabled.");
+    KSLOG_DEBUG("Async-safe monitors have been uninstalled.");
 }
 
 void kscmr_addContextualInfoToEvent(KSCrashMonitorAPIList *monitorList, struct KSCrash_MonitorContext *ctx)
@@ -407,7 +427,7 @@ void kscmr_addContextualInfoToEvent(KSCrashMonitorAPIList *monitorList, struct K
     // promises is safe there.
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT; i++) {
         KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry != NULL && entry->api.addContextualInfoToEvent != NULL && isEnabled(entry)) {
+        if (entry != NULL && entry->api.addContextualInfoToEvent != NULL && isRunning(entry)) {
             entry->api.addContextualInfoToEvent(ctx, entry->api.context);
         }
     }

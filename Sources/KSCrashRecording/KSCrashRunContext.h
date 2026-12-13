@@ -79,9 +79,9 @@ typedef struct {
 
 /** Store the sidecar path resolver and analyze the previous run.
  *
- *  Must be called after kscm_notifyPostMonitorsEnabled() (so that
+ *  Must be called after kscm_notifyAllMonitorsInstalled() (so that
  *  current-run sidecar data is populated) and before
- *  kscm_notifyPostSystemEnable().
+ *  kscm_notifyRunContextReady().
  */
 void ksruncontext_init(KSCrashSidecarRunPathForRunIDProviderFunc pathForRunID);
 

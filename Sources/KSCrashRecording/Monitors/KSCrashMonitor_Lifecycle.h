@@ -190,7 +190,7 @@ const KSCrash_AppState *kscrashstate_currentState(void) KSCRASH_DEPRECATED("Use 
 
 /** Snapshot the current app state.
  *  Computes values on the fly from the mmap'd sidecar.
- *  Returns zeroed defaults if the monitor is not enabled.
+ *  Returns zeroed defaults if the monitor is not running.
  */
 KSCrash_AppState kscrashstate_lifecycleAppState(void);
 
@@ -215,7 +215,7 @@ bool kslifecycle_getSnapshotForRunID(const char *runID, KSCrash_LifecycleData *o
 bool kslifecycle_copyLastSessionIDForRunID(const char *runID, char *buf, size_t bufLen);
 
 /** Records whether the main thread is currently hanging. Called by the hang
- * monitor on hang start and end; safe to call while the monitor is disabled.
+ * monitor on hang start and end; safe to call while the monitor is not running.
  */
 void kslifecycle_noteHangChange(bool hangActive);
 

@@ -65,7 +65,6 @@
 #pragma mark - Globals -
 // ============================================================================
 
-static atomic_bool g_isEnabled = false;
 static atomic_bool g_reportsCPUExceptions = false;
 static KSCrash_ExceptionHandlerCallbacks g_callbacks = { 0 };
 
@@ -544,7 +543,7 @@ static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused v
 {
     g_callbacks = *callbacks;
 
-    // Every update follows the first setEnabled, which follows init, so the overrides are loaded
+    // Every update follows the first onInstall, which follows init, so the overrides are loaded
     // before anything applies them, and the environment is never read under g_resourceLock. Once,
     // because init runs again on re-registration while an update may be reading them.
     static dispatch_once_t onceToken;
@@ -553,67 +552,60 @@ static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused v
     });
 }
 
-static void setEnabled(bool isEnabled, __unused void *context)
+static bool onInstall(__unused void *context)
 {
-    bool expected = !isEnabled;
-    if (!atomic_compare_exchange_strong(&g_isEnabled, &expected, isEnabled)) {
-        return;
+    char sidecarPath[KSFU_MAX_PATH_LENGTH];
+    if (!g_callbacks.getRunSidecarPath ||
+        !g_callbacks.getRunSidecarPath("Resource", sidecarPath, sizeof(sidecarPath))) {
+        KSLOG_ERROR(@"Failed to get run sidecar path for Resource monitor");
+        return false;
     }
 
-    if (isEnabled) {
-        char sidecarPath[KSFU_MAX_PATH_LENGTH];
-        if (!g_callbacks.getRunSidecarPath ||
-            !g_callbacks.getRunSidecarPath("Resource", sidecarPath, sizeof(sidecarPath))) {
-            KSLOG_ERROR(@"Failed to get run sidecar path for Resource monitor");
-            atomic_store(&g_isEnabled, false);
-            return;
-        }
-
-        void *ptr = ksfu_mmap(sidecarPath, sizeof(KSCrash_ResourceData));
-        if (!ptr) {
-            KSLOG_ERROR(@"Failed to mmap resource sidecar at %s", sidecarPath);
-            atomic_store(&g_isEnabled, false);
-            return;
-        }
-
-        resourceSet(ptr);
-
-        // Seed with a correct base value so early crashes don't report 0 cores.
-        int32_t activecpu = kssysctl_int32ForName("hw.activecpu");
-        uint8_t coreCount = (activecpu > 0) ? (uint8_t)(activecpu > 255 ? 255 : activecpu) : 1;
-
-        resourceUpdate(^(KSCrash_ResourceData *res) {
-            res->magic = KSRESOURCE_MAGIC;
-            res->version = KSCrash_Resource_CurrentVersion;
-            res->cpuCoreCount = coreCount;
-
-            // Defaults for platforms without a battery
-            res->batteryLevel = 255;
-            res->batteryState = KSCrashBatteryStateUnknown;
-        });
-
-        startMemoryObserver();
-        startCPUObserver();
-        startPowerObserver();
-#if KSCRASH_HAS_UIAPPLICATION
-        startThermalObserver();
-        startDataProtectionObservers();
-#endif
-
-    } else {
-        stopMemoryObserver();
-        stopCPUObserver();
-        stopPowerObserver();
-#if KSCRASH_HAS_UIAPPLICATION
-        stopThermalObserver();
-        stopDataProtectionObservers();
-#endif
-
-        resourceSet(NULL);
+    void *ptr = ksfu_mmap(sidecarPath, sizeof(KSCrash_ResourceData));
+    if (!ptr) {
+        KSLOG_ERROR(@"Failed to mmap resource sidecar at %s", sidecarPath);
+        return false;
     }
+
+    resourceSet(ptr);
+
+    // Seed with a correct base value so early crashes don't report 0 cores.
+    int32_t activecpu = kssysctl_int32ForName("hw.activecpu");
+    uint8_t coreCount = (activecpu > 0) ? (uint8_t)(activecpu > 255 ? 255 : activecpu) : 1;
+
+    resourceUpdate(^(KSCrash_ResourceData *res) {
+        res->magic = KSRESOURCE_MAGIC;
+        res->version = KSCrash_Resource_CurrentVersion;
+        res->cpuCoreCount = coreCount;
+
+        // Defaults for platforms without a battery
+        res->batteryLevel = 255;
+        res->batteryState = KSCrashBatteryStateUnknown;
+    });
+
+    startMemoryObserver();
+    startCPUObserver();
+    startPowerObserver();
+#if KSCRASH_HAS_UIAPPLICATION
+    startThermalObserver();
+    startDataProtectionObservers();
+#endif
+
+    return true;
 }
 
-static bool isEnabled_func(__unused void *context) { return atomic_load(&g_isEnabled); }
+static void onUninstall(__unused void *context)
+{
+    stopMemoryObserver();
+    stopCPUObserver();
+    stopPowerObserver();
+#if KSCRASH_HAS_UIAPPLICATION
+    stopThermalObserver();
+    stopDataProtectionObservers();
+#endif
+
+    resourceSet(NULL);
+}
 
 KSCrashMonitorAPI *kscm_resource_getAPI(void)
 {
@@ -621,8 +613,8 @@ KSCrashMonitorAPI *kscm_resource_getAPI(void)
     if (kscma_initAPI(&api)) {
         api.init = monitorInit;
         api.monitorId = monitorId;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled_func;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
         api.createStitchedReport = kscm_resource_createStitchedReport;
         api.priority = KSCrashStitchPriorityResource;
     }

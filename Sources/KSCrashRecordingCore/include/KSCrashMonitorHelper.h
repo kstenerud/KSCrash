@@ -37,12 +37,15 @@
 extern "C" {
 #endif
 
+/** Where a crash monitor's OS-level handler stands. This is the handler, not the monitor: a
+ *  handler stays in place while its monitor is not running, and passes on what reaches it.
+ */
 typedef enum {
-    KSCM_NotInstalled = 0,  // Monitor has never been installed
-    KSCM_Installed,         // Monitor is installed
-    KSCM_Uninstalled,       // Monitor was installed and then uninstalled
-    KSCM_FailedInstall,     // Monitor failed to install (and we won't ever try again)
-} KSCM_InstalledState;
+    KSCM_HandlerNotSet = 0,  // The handler has never been put in place
+    KSCM_HandlerSet,         // The handler is in place
+    KSCM_HandlerRestored,    // The handler took itself out, to hand an event to the one before it
+    KSCM_HandlerFailed,      // The handler could not be put in place (and is not tried again)
+} KSCM_HandlerState;
 
 static inline void __attribute__((noreturn)) kscm_exit(int code, bool requiresAsyncSafety)
 {

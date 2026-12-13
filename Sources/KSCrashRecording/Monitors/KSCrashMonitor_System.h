@@ -117,7 +117,7 @@ _Static_assert(sizeof(KSCrash_SystemData) == 2992, "KSCrash_SystemData size chan
 /** Access the Monitor API. */
 KSCrashMonitorAPI *kscm_system_getAPI(void);
 
-/** Copies the current system data into *dst. Returns true if the monitor is enabled and the copy succeeded. */
+/** Copies the current system data into *dst. Returns true if the monitor is running and the copy succeeded. */
 bool kscm_system_getSystemData(KSCrash_SystemData *dst);
 
 /** Reads a system snapshot from a sidecar file at the given path.

@@ -66,7 +66,7 @@ var didWriteWitness: String? {
 /// What the plugin's enable saw when it read `KSCrash.shared` mid-install
 /// (outer nil until enable runs). Plugin callbacks may reasonably touch the
 /// shared reporter, so install must not hold its lock across them.
-nonisolated(unsafe) var enableTimeConfigurationWitness: InstallConfiguration??
+nonisolated(unsafe) var installTimeConfigurationWitness: InstallConfiguration??
 
 /// What the report call answered when the plugin tried it from its run-context callback, part
 /// way through the install (nil until that callback runs). The writer gives up, so nothing is
@@ -88,14 +88,14 @@ enum TestInstall {
             api.pointee.`init` = { _, _ in }
             api.pointee.monitorId = { _ in Plugin.monitorID }
             api.pointee.monitorFlags = { _ in MonitorFlags.plugin }
-            api.pointee.setEnabled = { enabled, _ in
-                if enabled, enableTimeConfigurationWitness == nil {
-                    enableTimeConfigurationWitness = .some(KSCrash.shared.installConfiguration)
+            api.pointee.onInstall = { _ in
+                if installTimeConfigurationWitness == nil {
+                    installTimeConfigurationWitness = .some(KSCrash.shared.installConfiguration)
                 }
+                return true
             }
-            api.pointee.isEnabled = { _ in true }
             api.pointee.addContextualInfoToEvent = { _, _ in }
-            api.pointee.notifyPostSystemEnable = { _ in
+            api.pointee.notifyRunContextReady = { _ in
                 installTimeReportOutcome = kscrash_reportIdentity(
                     "com.kscrash.tests.install-time", "test", { _, _, _, _ in false }, nil)
             }

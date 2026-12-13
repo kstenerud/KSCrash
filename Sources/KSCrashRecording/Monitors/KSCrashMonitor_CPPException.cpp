@@ -64,8 +64,8 @@
 // ============================================================================
 
 static struct {
-    std::atomic<KSCM_InstalledState> installedState { KSCM_NotInstalled };
-    std::atomic<bool> isEnabled { false };
+    std::atomic<KSCM_HandlerState> handlerState { KSCM_HandlerNotSet };
+    std::atomic<bool> isRunning { false };
 
     std::atomic<bool> cxaSwapEnabled { false };
 
@@ -113,7 +113,11 @@ static bool copyCurrentThrowCursor()
     return found;
 }
 
-static bool isEnabled(__unused void *context) { return g_state.isEnabled && g_state.installedState == KSCM_Installed; }
+/** Whether this monitor deals with what reaches its handler. Once in place the handler is
+ *  never taken out to stop the monitor, since that would cut off whoever is chained behind
+ *  it, so it checks this and passes the event on when the monitor is not running.
+ */
+static bool isRunning(void) { return g_state.isRunning && g_state.handlerState == KSCM_HandlerSet; }
 
 // ============================================================================
 #pragma mark - Callbacks -
@@ -123,7 +127,7 @@ static KS_NOINLINE ksct_destructor captureStackTrace(void *object, std::type_inf
                                                      ksct_destructor destroy) KS_KEEP_FUNCTION_IN_STACKTRACE
 {
     // Process-wide state, not per thread: a throw on any thread must record its site.
-    if (!isEnabled(NULL) || kscm_cppexception_isObjCExceptionType(tinfo)) {
+    if (!isRunning() || kscm_cppexception_isObjCExceptionType(tinfo)) {
         return destroy;
     }
 
@@ -236,7 +240,7 @@ static void CPPExceptionTerminate(void)
         goto skip_handling;
     }
 
-    if (isEnabled(NULL)) {
+    if (isRunning()) {
         const char *name = tinfo != nullptr ? cpp_demangleSymbol(tinfo->name()) : NULL;
         thread_t thisThread = (thread_t)ksthread_self();
 
@@ -310,10 +314,10 @@ skip_handling:
     g_state.originalTerminateHandler();
 }
 
-static void install()
+static void setHandler()
 {
-    KSCM_InstalledState expectedState = KSCM_NotInstalled;
-    if (!atomic_compare_exchange_strong(&g_state.installedState, &expectedState, KSCM_Installed)) {
+    KSCM_HandlerState expectedState = KSCM_HandlerNotSet;
+    if (!atomic_compare_exchange_strong(&g_state.handlerState, &expectedState, KSCM_HandlerSet)) {
         return;
     }
 
@@ -336,17 +340,23 @@ static const char *monitorId(__unused void *context) { return "CPPException"; }
 
 static KSCrashMonitorFlag monitorFlags(__unused void *context) { return KSCrashMonitorFlagNone; }
 
-static void setEnabled(bool enabled, __unused void *context)
+static bool onInstall(__unused void *context)
 {
-    bool expectedState = !enabled;
-    if (!atomic_compare_exchange_strong(&g_state.isEnabled, &expectedState, enabled)) {
-        // We were already in the expected state
-        return;
+    // Running before the handler goes in, so the handler deals with an event from its first
+    // moment in place.
+    g_state.isRunning = true;
+    setHandler();
+    if (g_state.handlerState != KSCM_HandlerSet) {
+        g_state.isRunning = false;
+        return false;
     }
+    return true;
+}
 
-    if (enabled) {
-        install();
-    }
+static void onUninstall(__unused void *context)
+{
+    // The handler stays in place and passes on what reaches it.
+    g_state.isRunning = false;
 }
 
 extern "C" void kscm_enableSwapCxaThrow(void)
@@ -369,8 +379,8 @@ extern "C" KSCrashMonitorAPI *kscm_cppexception_getAPI()
         api.init = init;
         api.monitorId = monitorId;
         api.monitorFlags = monitorFlags;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
     }
     return &api;
 }

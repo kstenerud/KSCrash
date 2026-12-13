@@ -31,16 +31,16 @@
 // The monitor system's test seams. They are in no header: this is their one caller.
 extern bool kscm_testcode_addPluginMonitor(const KSCrashMonitorAPI *api);
 extern void kscm_testcode_removeMonitor(const char *monitorId);
-extern void kscm_testcode_setMonitorEnabled(const char *monitorId, bool isEnabled);
-extern void kscm_testcode_disableAllMonitors(void);
+extern void kscm_testcode_installMonitor(const char *monitorId);
+extern void kscm_testcode_uninstallMonitor(const char *monitorId);
+extern void kscm_testcode_uninstallAllMonitors(void);
 
 bool monitortest_addPlugin(const KSCrashMonitorAPI *api) { return kscm_testcode_addPluginMonitor(api); }
 
 void monitortest_remove(const char *monitorId) { kscm_testcode_removeMonitor(monitorId); }
 
-void monitortest_setEnabled(const char *monitorId, bool isEnabled)
-{
-    kscm_testcode_setMonitorEnabled(monitorId, isEnabled);
-}
+void monitortest_install(const char *monitorId) { kscm_testcode_installMonitor(monitorId); }
 
-void monitortest_disableAll(void) { kscm_testcode_disableAllMonitors(); }
+void monitortest_uninstall(const char *monitorId) { kscm_testcode_uninstallMonitor(monitorId); }
+
+void monitortest_uninstallAll(void) { kscm_testcode_uninstallAllMonitors(); }

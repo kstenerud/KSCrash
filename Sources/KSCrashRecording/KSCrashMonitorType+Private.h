@@ -29,7 +29,7 @@
 
 #include "KSCrashMonitorType.h"
 
-/** The monitors every install enables regardless of the caller's selection:
+/** The monitors every install installs regardless of the caller's selection:
  *  the infrastructure that collects the context every report depends on,
  *  and UserReported, which installs nothing and only gates the reporting
  *  entry points. */

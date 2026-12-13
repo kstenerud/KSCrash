@@ -40,26 +40,20 @@
 - (void)testInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_signal_getAPI();
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
     [NSThread sleepForTimeInterval:0.1];
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    api->onUninstall(NULL);
 }
 
 - (void)testDoubleInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_signal_getAPI();
 
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
 
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    api->onUninstall(NULL);
+    api->onUninstall(NULL);
 }
 
 #else

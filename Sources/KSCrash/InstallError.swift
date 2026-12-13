@@ -38,7 +38,7 @@ public enum InstallError: Error, Equatable, Sendable {
     case couldNotCreatePath(String, errno: Int32)
     /// The report store could not be set up; `errno` is the system's reason.
     case couldNotInitializeStore(errno: Int32)
-    /// The crash monitors could not be enabled.
+    /// None of the crash monitors could be installed.
     case couldNotInitializeCrashState
     /// A plugin's monitor could not be registered; `id` is the monitor's id, when it is known.
     case couldNotRegisterPlugin(id: String?)
@@ -111,7 +111,7 @@ extension InstallError: CustomStringConvertible, LocalizedError {
         case .couldNotInitializeStore(let code):
             return "the report store could not be set up: \(Self.reason(code))"
         case .couldNotInitializeCrashState:
-            return "the crash monitors could not be enabled"
+            return "none of the crash monitors could be installed"
         case .couldNotRegisterPlugin(let id):
             return id.map { "the plugin monitor \"\($0)\" could not be registered" }
                 ?? "a plugin monitor could not be registered"

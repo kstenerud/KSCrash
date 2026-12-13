@@ -74,7 +74,7 @@ static KSCrashAppMemory *memorySample(uint64_t footprint, uint64_t systemRemaini
 
     g_sidecarPath = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     KSCrashMonitorAPI *api = kscm_resource_getAPI();
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = testRunSidecarPath };
     api->init(&callbacks, NULL);
 }
@@ -82,7 +82,7 @@ static KSCrashAppMemory *memorySample(uint64_t footprint, uint64_t systemRemaini
 - (void)tearDown
 {
     KSCrashMonitorAPI *api = kscm_resource_getAPI();
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
     KSCrash_ExceptionHandlerCallbacks callbacks = {};
     api->init(&callbacks, NULL);
     testsupport_KSCrashAppMemorySetProvider(nil);
@@ -111,7 +111,7 @@ static KSCrashAppMemory *memorySample(uint64_t footprint, uint64_t systemRemaini
 - (void)testInitialSnapshotIsPersistedBeforeHeartbeat
 {
     self.sample = memorySample(74000000, 51000000, KSCrashAppMemoryStateWarn);
-    kscm_resource_getAPI()->setEnabled(true, NULL);
+    kscm_resource_getAPI()->onInstall(NULL);
     [self assertSidecarMatchesSample:self.sample];
 }
 
@@ -121,7 +121,7 @@ static KSCrashAppMemory *memorySample(uint64_t footprint, uint64_t systemRemaini
     self.sample = memorySample(76000000, 49000000, KSCrashAppMemoryStateCritical);
     [self.tracker _heartbeat:NO pressure:KSCrashAppMemoryStateNormal];
     self.sample = memorySample(74000000, 51000000, KSCrashAppMemoryStateNormal);
-    kscm_resource_getAPI()->setEnabled(true, NULL);
+    kscm_resource_getAPI()->onInstall(NULL);
     [self assertSidecarMatchesSample:self.sample];
 
     __block KSCrashAppMemoryTrackerChangeType observedChanges = KSCrashAppMemoryTrackerChangeTypeNone;
@@ -152,7 +152,7 @@ static KSCrashAppMemory *memorySample(uint64_t footprint, uint64_t systemRemaini
 - (void)testBatteryIsUnknownUntilSomethingFeedsIt
 {
     self.sample = memorySample(74000000, 51000000, KSCrashAppMemoryStateNormal);
-    kscm_resource_getAPI()->setEnabled(true, NULL);
+    kscm_resource_getAPI()->onInstall(NULL);
     KSCrash_ResourceData data = [self readSidecar];
     XCTAssertEqual(data.batteryLevel, 255);
     XCTAssertEqual(data.batteryState, KSCrashBatteryStateUnknown);
@@ -161,7 +161,7 @@ static KSCrashAppMemory *memorySample(uint64_t footprint, uint64_t systemRemaini
 - (void)testBatterySetterIsRecorded
 {
     self.sample = memorySample(74000000, 51000000, KSCrashAppMemoryStateNormal);
-    kscm_resource_getAPI()->setEnabled(true, NULL);
+    kscm_resource_getAPI()->onInstall(NULL);
     kscm_resource_setBattery(42, KSCrashBatteryStateCharging);
     KSCrash_ResourceData data = [self readSidecar];
     XCTAssertEqual(data.batteryLevel, 42);
@@ -172,26 +172,26 @@ static KSCrashAppMemory *memorySample(uint64_t footprint, uint64_t systemRemaini
 - (void)testProtectedDataIsUnreadUntilSomethingFeedsIt
 {
     self.sample = memorySample(74000000, 51000000, KSCrashAppMemoryStateNormal);
-    kscm_resource_getAPI()->setEnabled(true, NULL);
+    kscm_resource_getAPI()->onInstall(NULL);
     XCTAssertEqual([self readSidecar].dataProtectionUpdatedAtNs, 0ULL);
 }
 
 - (void)testProtectedDataSetterIsRecorded
 {
     self.sample = memorySample(74000000, 51000000, KSCrashAppMemoryStateNormal);
-    kscm_resource_getAPI()->setEnabled(true, NULL);
+    kscm_resource_getAPI()->onInstall(NULL);
     kscm_resource_setProtectedDataAvailable(false);
     KSCrash_ResourceData data = [self readSidecar];
     XCTAssertEqual(data.dataProtectionActive, 0);
     XCTAssertGreaterThan(data.dataProtectionUpdatedAtNs, 0ULL);
 }
 
-- (void)testSettersWhileDisabledAreIgnored
+- (void)testSettersWhileNotRunningAreIgnored
 {
     kscm_resource_setBattery(42, KSCrashBatteryStateCharging);
     kscm_resource_setProtectedDataAvailable(false);
     self.sample = memorySample(74000000, 51000000, KSCrashAppMemoryStateNormal);
-    kscm_resource_getAPI()->setEnabled(true, NULL);
+    kscm_resource_getAPI()->onInstall(NULL);
     KSCrash_ResourceData data = [self readSidecar];
     XCTAssertEqual(data.batteryLevel, 255);
     XCTAssertEqual(data.dataProtectionUpdatedAtNs, 0ULL);

@@ -57,9 +57,10 @@ public protocol CrashMonitor: AnyObject {
 
     init(host: MonitorHost<EventPayload>, configuration: Configuration)
 
-    func enabledDidChange(_ isEnabled: Bool)      // default no-op
-    func monitorsDidEnable()                      // default no-op (notifyPostMonitorsEnabled)
-    func systemDidEnable()                        // default no-op (notifyPostSystemEnable; never fires in extension mode)
+    func install() -> Bool                        // default: nothing to start, returns true
+    func uninstall()                              // default no-op
+    func allMonitorsDidInstall()                  // default no-op (notifyAllMonitorsInstalled)
+    func runContextDidBecomeReady()               // default no-op (notifyRunContextReady; never fires in extension mode)
 
     var unsafeCallbacks: UnsafeMonitorCallbacks { get }   // default none; read once, at creation
 }
@@ -101,17 +102,17 @@ conformer that names one imports `KSCrashRecordingCore`.
 
 **Inside a crash handler no monitor's Swift runs.** A crash handler cannot touch the Swift
 runtime, so the system never calls a plugin there to learn anything about it: its id, flags and
-kind are read once when it is added, and its enabled state is the system's own. The one way a
+kind are read once when it is added, and whether it is running is the system's own. The one way a
 monitor takes part in a crash is `unsafeCallbacks.willHandleEvent`, a C function called for every
-event while the monitor is enabled, inside the crash handler when the event has one. A monitor
+event while the monitor is running, inside the crash handler when the event has one. A monitor
 that sets none has no hook at all.
 
 The monitor is created in `init`, before any registration; an event raised from inside
 `init(host:configuration:)` is written without the monitor's report section (the bridge isn't
-registered with the pipeline until installation, so `host.handle` throws `.notInstalled` there).
+registered with the pipeline until installation, so `host.handle` throws `.notRegistered` there).
 
 **Threading**: callbacks arrive on whatever thread the pipeline uses. The bridge's own state
-(its callbacks) is lock-guarded, and the enabled state is the system's, but a monitor owns its
+(its callbacks) is lock-guarded, and whether it is running is the system's, but a monitor owns its
 internal thread safety, exactly as hand-rolled monitors did.
 
 Design decisions, and why:
@@ -122,13 +123,14 @@ Design decisions, and why:
 - **Configuration is typed data, not a factory closure.** `Monitor(Type.self, configuration)`
   carries the monitor's own `Configuration` associatedtype value and delivers it at
   instantiation, so a monitor's dependencies are all visible in its `init`.
-- **The system owns the enabled state, and a running monitor is an enabled one.** The system
-  decides whether a monitor is enabled, so it holds that state; setEnabled reaches the monitor
-  only as the `enabledDidChange` notification, and there is no way to read the state back. A
-  monitor starts its work when enabled and stops it when disabled, so it never needs to ask.
-  The system counts a monitor as enabled only once its enable callback has returned, and stops
-  counting it before its disable callback runs, so a crash handler never runs the hook of a
-  monitor that is half started. A readable state would have to read true during that callback,
+- **A monitor has no enabled state: the system installs it, and it is running until it is
+  uninstalled.** The system decides whether a monitor runs, so it alone holds that; the monitor
+  is told through `install()` and `uninstall()`, and there is no way to read the state back. A
+  monitor starts its work in `install()` and stops it in `uninstall()`, so it never needs to ask.
+  `install()` returns whether it started: a monitor that returns false has left itself stopped
+  and is not counted as running. The system counts a monitor as running only once `install()`
+  has returned true, and stops counting it before `uninstall()` runs, so a crash handler never
+  runs the hook of a monitor that is half started. A readable state would have to read true during that callback,
   which is what the order rules out. A monitor whose events arrive from outside its control
   keeps its own flag if it needs one.
 - **`EventPayload` formalizes the callbackContext pattern.** The Profiler's `BoxedTimeProfile`
@@ -137,9 +139,9 @@ Design decisions, and why:
   boxes on `handle(payload:...)`, the bridge unboxes before `writeReportSection(payload:)`,
   typed end to end.
 - **Eager instantiation, no replay window.** The monitor is built in `Monitor<M>.init`, before
-  the bridge is registered anywhere, so there is no interval where an enable/notify can arrive
-  with no instance to receive it (the earlier install-time instantiation needed an enabled-state
-  replay for exactly that window; eager instantiation removes the window and the replay).
+  the bridge is registered anywhere, so there is no interval where an install/notify can arrive
+  with no instance to receive it (the earlier install-time instantiation needed a replay of the
+  state for exactly that window; eager instantiation removes the window and the replay).
 
 ## MonitorHost
 
@@ -166,7 +168,7 @@ public struct MonitorHost<Payload> {
 A nil `payload` writes the report without the monitor's values (`writeReportSection` never runs;
 the writer still opens the section, so the key is present and empty unless a stitch sweeps it, as
 the corpse monitor's does for snapshot-less captures); the payload-less overload is constrained to `Payload == Void`
-monitors, whose `writeReportSection` still runs. `handle` throws rather than write: `.notInstalled`
+monitors, whose `writeReportSection` still runs. `handle` throws rather than write: `.notRegistered`
 before the bridge joins the pipeline, `.refused` when the pipeline is shutting down or returns the
 shared exit-immediately bail-out context, `.yielded` when a report was already being written and
 the event declared `yieldsToReportInFlight`, and `.suspendsThisProcess` for an event that asks to
@@ -198,7 +200,7 @@ the port.
 `MonitorCore` (public, the implementation base) is an NSObject conforming to
 `KSCrashMonitorPlugin` (so `config.plugins` and the C registration path are unchanged); it holds
 the api table, the lock-guarded callbacks, and type-erased hook closures. The system calls a
-plugin's setEnabled only when its state changes, so the bridge forwards each call as is. `Monitor<M>: MonitorCore` (public, final) fills those hooks with closures that
+plugin's `onInstall` and `onUninstall` only when its state changes, so the bridge forwards each call as is. `Monitor<M>: MonitorCore` (public, final) fills those hooks with closures that
 may capture `M` where `@convention(c)` trampolines cannot; the trampolines themselves are literal
 non-capturing closures that recover the (non-generic) base from the api context pointer.
 
@@ -209,9 +211,9 @@ is a non-optional computed property over a `private var _monitor: M!` backing, n
 M`: building it needs `self` as the host's bridge, and Swift's definite-initialization rules
 forbid using `self` before `super.init()` returns, so it can't be a `let` assigned in the same
 phase as delegating up. The backing is set before `init` returns, so every external access sees
-a non-nil monitor for the object's whole observable lifetime. `isInstalled` (`callbacks != nil`,
-lock-guarded) is the separate question of whether the bridge has connected to the pipeline yet;
-`host.handle` throws `.notInstalled` and the sidecar accessors return nil before then.
+a non-nil monitor for the object's whole observable lifetime. `isRegistered` (`callbacks != nil`,
+lock-guarded) is the separate question of whether the bridge has been added to the pipeline yet;
+`host.handle` throws `.notRegistered` and the sidecar accessors return nil before then.
 
 Ids are unique per process, enforced in C by `kscmr_addPluginMonitor`, which refuses an id already
 registered (and asserts in debug) for every plugin language, not just Swift. Ids route report
