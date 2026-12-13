@@ -25,6 +25,7 @@
 //
 
 import Foundation
+import KSCrashReportModel
 
 /// Unique identifier for a profiling session.
 public typealias ProfileID = UUID
@@ -56,14 +57,15 @@ public protocol Profile: Sendable {
     /// Monotonic timestamp when profiling ended (nanoseconds from `CLOCK_UPTIME_RAW`).
     var endTimestampNs: UInt64 { get }
 
-    /// Writes this profile to a crash report file.
+    /// Writes this profile as a report in the KSCrash store.
     ///
-    /// Performs synchronous disk I/O via the KSCrash report writing machinery. Call from
-    /// a background queue or task to avoid blocking the main thread.
+    /// Performs synchronous disk I/O. Call from a background queue or task to avoid blocking
+    /// the main thread.
     ///
-    /// - Returns: The URL of the written report file.
+    /// - Returns: The stored report's id.
     /// - Throws: ``ProfileReportError`` when no report was written.
-    func writeReport() throws -> URL
+    @discardableResult
+    func writeReport() throws -> Report.ID
 }
 
 /// Why a profile's report was not written.

@@ -452,38 +452,42 @@ static atomic_int g_counter = 0;
     XCTAssertFalse(ctx->requirements.shouldRecordAllThreads, @"A recrash should clear shouldRecordThreads");
 }
 
-- (void)testCrashDuringExceptionHandlingNonFatal
+- (void)testANonFatalEventRaisedInsideAPassOnItsThreadIsRefused
 {
-    // When a second exception occurs on a thread that's already handling an exception, it should:
-    // - set crashedDuringExceptionHandling
-    // - set requiresAsyncSafety
-    // - set isFatal
-    // - clear shouldRecordThreads
-
+    // Code running inside a report pass (a report call's completion, a section writer, the
+    // app's report callbacks) raising an event of its own is not our handler crashing. Taking
+    // it for one would store a fatal report for a crash that never happened and switch crash
+    // detection off for the run.
     kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
-    KSCrash_MonitorContext *ctx = NULL;
 
-    ctx = dummyExceptionHandlerCallbacks.notify(
+    KSCrash_MonitorContext *pass = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(),
-        (KSCrash_ExceptionHandlingRequirements) { .isFatal = true, .shouldWriteReport = true });
-    XCTAssertFalse(ctx->requirements.crashedDuringExceptionHandling,
-                   @"The first exception shouldn't be detected as a recrash.");
-    XCTAssertTrue(ctx->requirements.isFatal);
-    XCTAssertFalse(ctx->requirements.asyncSafety);
-    XCTAssertFalse(ctx->requirements.shouldExitImmediately);
-    XCTAssertFalse(ctx->requirements.shouldRecordAllThreads);
+        (KSCrash_ExceptionHandlingRequirements) { .isFatal = false, .shouldWriteReport = true });
+    XCTAssertFalse(pass->requirements.shouldExitImmediately);
 
-    ctx = dummyExceptionHandlerCallbacks.notify(
+    KSCrash_MonitorContext *nested = dummyExceptionHandlerCallbacks.notify(
         (thread_t)ksthread_self(), (KSCrash_ExceptionHandlingRequirements) {
                                        .isFatal = false, .shouldRecordAllThreads = true, .shouldWriteReport = true });
-    XCTAssertTrue(ctx->requirements.crashedDuringExceptionHandling,
-                  @"The second exception should be detected as a recrash.");
-    XCTAssertTrue(ctx->requirements.isFatal, @"A recrash should set isFatal");
-    XCTAssertFalse(ctx->requirements.isCleanExit, @"A recrash should set isCleanExit to false");
-    XCTAssertTrue(ctx->requirements.asyncSafety, @"A recrash should set requiresAsyncSafety");
-    XCTAssertFalse(ctx->requirements.shouldExitImmediately);
-    XCTAssertFalse(ctx->requirements.shouldRecordAllThreads, @"A recrash should clear shouldRecordThreads");
+    XCTAssertTrue(nested->requirements.shouldExitImmediately, @"refused through the bail-out its monitor reads");
+    XCTAssertFalse(nested->requirements.crashedDuringExceptionHandling, @"not a recrash");
+
+    KSCrash_MonitorContext *yielding = dummyExceptionHandlerCallbacks.notify(
+        (thread_t)ksthread_self(), (KSCrash_ExceptionHandlingRequirements) {
+                                       .isFatal = false, .shouldWriteReport = true, .yieldsToReportInFlight = true });
+    XCTAssertTrue(yielding->requirements.refusedReportInFlight, @"a yielding event is told it yielded");
+
+    XCTAssertFalse(kscm_testcode_isHandlingFatalException(), @"nothing fatal happened");
+    dummyExceptionHandlerCallbacks.handle(pass);
+    XCTAssertTrue(g_dummyEnabledState, @"crash detection stays on");
+
+    // Each refusal gave its slot back, so the next event on this thread is handled normally.
+    KSCrash_MonitorContext *after = dummyExceptionHandlerCallbacks.notify(
+        (thread_t)ksthread_self(),
+        (KSCrash_ExceptionHandlingRequirements) { .isFatal = false, .shouldWriteReport = true });
+    XCTAssertFalse(after->requirements.shouldExitImmediately);
+    XCTAssertFalse(after->requirements.crashedDuringExceptionHandling);
+    dummyExceptionHandlerCallbacks.handle(after);
 }
 
 - (void)testSimultaneousUnrelatedExceptionsNonFatalFirst
@@ -568,8 +572,8 @@ static atomic_int g_counter = 0;
 }
 
 /** Whether a yielding event raised from a fresh thread is refused. It must be a fresh
- * thread: raised from a thread that already holds a handler slot it would be classed a
- * recrash instead, and a recrash never yields. */
+ * thread: raised from a thread that already holds a handler slot it is refused for being
+ * raised inside a pass, which says nothing about the report-in-flight check. */
 - (BOOL)yieldingEventFromAnotherThreadIsRefused
 {
     __block BOOL refused = NO;
@@ -656,7 +660,8 @@ static atomic_int g_counter = 0;
 
     // Our own handler crashes. Same thread, so this is a recrash of ours, not of theirs.
     KSCrash_MonitorContext *recrash = dummyExceptionHandlerCallbacks.notify(
-        (thread_t)ksthread_self(), (KSCrash_ExceptionHandlingRequirements) { .shouldWriteReport = true });
+        (thread_t)ksthread_self(),
+        (KSCrash_ExceptionHandlingRequirements) { .isFatal = true, .shouldWriteReport = true });
     XCTAssertTrue(recrash->requirements.crashedDuringExceptionHandling);
     XCTAssertEqualObjects(@(recrash->writtenReportPath), @"/tmp/mine.json",
                           @"a recrash rewrites the report of the handler that crashed");
@@ -679,7 +684,8 @@ static atomic_int g_counter = 0;
     XCTAssertEqual(mine->writtenReportPath[0], '\0', @"nothing written yet");
 
     KSCrash_MonitorContext *recrash = dummyExceptionHandlerCallbacks.notify(
-        (thread_t)ksthread_self(), (KSCrash_ExceptionHandlingRequirements) { .shouldWriteReport = true });
+        (thread_t)ksthread_self(),
+        (KSCrash_ExceptionHandlingRequirements) { .isFatal = true, .shouldWriteReport = true });
     XCTAssertTrue(recrash->requirements.crashedDuringExceptionHandling);
     XCTAssertEqual(recrash->writtenReportPath[0], '\0', @"no report to rewrite");
 
@@ -702,8 +708,8 @@ static atomic_int g_counter = 0;
 
     // Same thread, so it is already holding a handler slot: this is a recrash.
     KSCrash_MonitorContext *recrash = dummyExceptionHandlerCallbacks.notify(
-        (thread_t)ksthread_self(),
-        (KSCrash_ExceptionHandlingRequirements) { .shouldWriteReport = true, .yieldsToReportInFlight = true });
+        (thread_t)ksthread_self(), (KSCrash_ExceptionHandlingRequirements) {
+                                       .isFatal = true, .shouldWriteReport = true, .yieldsToReportInFlight = true });
     XCTAssertTrue(recrash->requirements.crashedDuringExceptionHandling, @"Should be seen as a recrash");
     XCTAssertFalse(recrash->requirements.refusedReportInFlight, @"A recrash must not be dropped");
     XCTAssertFalse(recrash->requirements.yieldsToReportInFlight, @"and must no longer claim it would yield");
@@ -1039,7 +1045,7 @@ static atomic_int g_counter = 0;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     NSThread *worker = [[NSThread alloc] initWithBlock:^{
         KSCrash_MonitorContext *ctx = dummyExceptionHandlerCallbacks.notify(
-            offendingThread, (KSCrash_ExceptionHandlingRequirements) { .shouldWriteReport = true });
+            offendingThread, (KSCrash_ExceptionHandlingRequirements) { .isFatal = true, .shouldWriteReport = true });
         isRecrash = ctx->requirements.crashedDuringExceptionHandling;
         dummyExceptionHandlerCallbacks.handle(ctx);
         dispatch_semaphore_signal(done);

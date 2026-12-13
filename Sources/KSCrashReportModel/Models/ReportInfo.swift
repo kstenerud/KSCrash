@@ -55,7 +55,7 @@ public enum ReportType: RawRepresentable, Codable, Sendable, Equatable {
 /// Metadata about the crash report itself.
 public struct ReportInfo: Codable, Sendable, Equatable {
     /// Unique identifier for this report.
-    public var id: Report.ID
+    public let id: Report.ID
 
     /// Name of the process that crashed.
     public var processName: String?

@@ -69,8 +69,8 @@ public struct MonitorHost<Payload>: Sendable {
 
     /// A report the pipeline wrote for one handled event.
     public struct WrittenReport {
-        /// The store's ID for the report, or nil when the event wrote to a caller-supplied
-        /// `reportPath` (the store mints no ID there).
+        /// The store's ID for the report, or nil when the event wrote to a file of its own
+        /// (the store mints no ID there).
         public let id: Report.ID?
         /// The report file's location, when the pipeline reported one.
         public let url: URL?
@@ -89,7 +89,7 @@ public struct MonitorHost<Payload>: Sendable {
     ///
     /// `finalize` stitches the report and marks it finalized before `handle` returns; without
     /// it the same stitch runs when the report is next read. It applies only to reports the
-    /// store minted an ID for, so an event whose `configure` sets a custom `reportPath` never
+    /// store minted an ID for, so an event whose `configure` gives its file a path of its own never
     /// finalizes, and neither does a locally fatal event, where the process is terminating.
     ///
     /// `offendingThread` is the thread of this process that faulted, or nil when none did,
@@ -161,7 +161,7 @@ public struct MonitorHost<Payload>: Sendable {
             return WrittenReport(id: id, url: path.isEmpty ? nil : URL(fileURLWithPath: path))
         }
         if !path.isEmpty {
-            // A caller-supplied reportPath write: the pipeline reports the path but the store
+            // A write to the event's own file: the pipeline reports the path but the store
             // mints no ID.
             return WrittenReport(id: nil, url: URL(fileURLWithPath: path))
         }

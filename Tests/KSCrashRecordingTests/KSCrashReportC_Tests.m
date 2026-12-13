@@ -47,7 +47,6 @@ extern void kscrash_testcode_setRunID(const char *runID);
 #include <stdio.h>
 
 static const char *customSectionMonitorId(__unused void *context) { return "TestCustomMonitor"; }
-static const char *profileLikeMonitorId(__unused void *context) { return "profile"; }
 static const char *floatSectionMonitorId(__unused void *context) { return "TestFloatMonitor"; }
 static void writeFloatMonitorSection(__unused const KSCrash_MonitorContext *eventContext,
                                      const KSCrashReportWriter *writer, __unused void *context)
@@ -119,7 +118,6 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 
 @implementation KSCrashReportC_Tests {
     KSCrashMonitorAPI _customMonitorAPI;
-    KSCrashMonitorAPI _profileLikeMonitorAPI;
     KSCrashMonitorAPI _floatMonitorAPI;
 }
 
@@ -131,7 +129,6 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 - (void)tearDown
 {
     removeMonitorIfSet(&_customMonitorAPI);
-    removeMonitorIfSet(&_profileLikeMonitorAPI);
     removeMonitorIfSet(&_floatMonitorAPI);
     [super tearDown];
 }
@@ -239,16 +236,6 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     }
     XCTAssertNotNil(info[@"id"]);
     XCTAssertNil(info[@"run_id"], @"an empty run id is absence, not \"\"");
-}
-
-- (void)testWriteStandardReportKeepsTheProfileSectionAtItsSchemaKey
-{
-    NSDictionary *error = [self writeReportForMonitor:&_profileLikeMonitorAPI
-                                            monitorId:profileLikeMonitorId][@"crash"][@"error"];
-
-    XCTAssertEqualObjects(error[@"type"], @"profile");
-    XCTAssertEqualObjects(error[@"profile"][@"custom_key"], @"custom_value");
-    XCTAssertNil(error[@"monitor_data"], @"Profile is a typed section, not custom-monitor data");
 }
 
 - (void)testWriteStandardReportKeepsAFloatAtItsOwnPrecision

@@ -35,6 +35,7 @@
 #include "KSCrashExceptionHandlingRequirements.h"
 #include "KSCrashMonitorFlag.h"
 #include "KSCrashNamespace.h"
+#include "KSCrashReportDestination.h"
 #include "KSDynamicLinker.h"
 #include "KSID.h"
 #include "KSMachineContext.h"
@@ -42,6 +43,25 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** Completes a report the pipeline has built, before the pipeline stores it.
+ *
+ * Runs inside the event's handler pass and lives by that pass's rules: a crash in it is a
+ * crash in the handler, and it must not raise another event.
+ *
+ * @param report The report as built: JSON, not NUL terminated.
+ *
+ * @param reportLength Its length in bytes.
+ *
+ * @param completed Takes the report to store. Open it and write the report whole; the
+ *                  pipeline closes it.
+ *
+ * @param context The `completeReportContext` set beside the function.
+ *
+ * @return false to store no report.
+ */
+typedef bool (*KSCrashReportCompletion)(const char *report, size_t reportLength,
+                                        const KSCrashReportDestination *completed, void *context);
 
 /**
  * The monitor context is a clearing house for all information that might be recorded into a crash report.
@@ -126,6 +146,13 @@ typedef struct KSCrash_MonitorContext {
      */
     const char *errorTypeOverride;
 
+    /** Who wrote the report, for a report written through the report call rather than raised by a
+     *  monitor. The report carries it as its monitor id, and its error section holds only its type:
+     *  no monitor writes a section into it, whatever monitor shares the id. NULL for an event a
+     *  monitor raised. Must remain valid until handling completes.
+     */
+    const char *reportWriterId;
+
     /** Context available to you in monitor API context.
      */
     void *callbackContext;
@@ -206,8 +233,33 @@ typedef struct KSCrash_MonitorContext {
     /** Full path to the console log, if any. */
     const char *consoleLogPath;
 
-    /** Absolute path where this report should be written (use default value if NULL)*/
-    const char *reportPath;
+    /** Where this event's report is written: this event's file or this event's memory.
+     *
+     * Never empty. The pipeline hands every event out writing to its file, `reportFile`. An
+     * event's source points this at `reportMemory` to have the report built in memory and
+     * completed (`completeReport`) before it reaches the disk.
+     */
+    KSCrashReportDestination reportDestination;
+
+    /** This event's file. A file with no path gets its place in the store; a source sets a
+     * path to keep the report out of the store, in a file of its own.
+     */
+    KSCrashReportFile reportFile;
+
+    /** This event's memory: what the report is built in when `reportDestination` is memory.
+     * The pipeline frees it.
+     */
+    KSCrashReportMemory reportMemory;
+
+    /** Completes a report built in `reportMemory` and writes the result to the event's file.
+     *
+     * Set together with a memory destination. A completion is not async-signal-safe, so an
+     * event that needs async safety and sets one gets no report.
+     */
+    KSCrashReportCompletion completeReport;
+
+    /** Handed to `completeReport` unchanged. */
+    void *completeReportContext;
 
     /** The file this event's report is written to, empty until there is one.
      *
@@ -357,7 +409,7 @@ typedef struct {
      *        in sidecar data. Use this for non-fatal reports where the app
      *        continues running. Not async-signal-safe. Ignored when the
      *        event is locally fatal (isFatal set without isRemoteSubject)
-     *        or when context->reportPath is set.
+     *        or when the event's file has a path of its own.
      */
     void (*handleWithResult)(KSCrash_MonitorContext *context, KSCrash_ReportResult *result, bool finalize);
 

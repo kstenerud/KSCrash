@@ -155,6 +155,23 @@ final class CrashReportExtensionMonitor_Tests: XCTestCase {
         XCTAssertFalse(exists("Data/ConsoleLog.txt"), "no console log in a reporter-only install")
     }
 
+    /// A reporter-only store publishes only corpse captures, so a report written any other way
+    /// would stay in staging, unseen, until the next launch sweeps it.
+    func testTheReportCallIsRefusedInAReporterOnlyInstall() throws {
+        try XCTSkipIf(
+            Self.reportsDirectory != Self.installRoot.appendingPathComponent("Reports"),
+            "another suite's normal install won the process; the reporter-only refusal is not ours to assert")
+        for capture in [ReportCapture.identity, .snapshot()] {
+            XCTAssertThrowsError(
+                try KSCrash.shared.report(
+                    .unknown("extension_test"), id: "com.kscrash.tests.extension", capturing: capture
+                ) { _ in }
+            ) {
+                XCTAssertEqual($0 as? ReportError, .notInstalled, "\(capture)")
+            }
+        }
+    }
+
     func testCorpseReportingInstallDeclaresTheStoreDrainable() throws {
         try XCTSkipIf(
             Self.reportsDirectory != Self.installRoot.appendingPathComponent("Reports"),

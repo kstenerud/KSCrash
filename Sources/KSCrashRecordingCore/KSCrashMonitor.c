@@ -225,6 +225,8 @@ static KSCrash_MonitorContext *getNextMonitorContext(KSCrash_ExceptionHandlingRe
         ksid_generate(ctx->eventID);
         ctx->isHeapAllocated = true;
     }
+    // Every event writes to its own file unless its source points it elsewhere.
+    ctx->reportDestination = kscrd_fileDestination(&ctx->reportFile);
 
     return ctx;
 }
@@ -286,15 +288,17 @@ static KSCrash_MonitorContext *notifyException(const mach_port_t offendingThread
     // to do based on whether the exception is fatal, what kinds of other exceptions are already in
     // progress, and whether there's already a handler running on this thread (i.e. our handler has crashed).
     //
-    // | 1st exc | 2nd exc | 3rd exc | same handler thread? | Procedure        |
-    // | ------- | ------- | ------- | -------------------- | ---------------- |
-    // | any     |         |         |                      | normal handling  |
-    // | any     | any     |         | N                    | normal handling  |
-    // | any     | any     |         | Y                    | recrash handling |
-    // | any     | any     | any     | Y                    | exit             |
+    // | 1st exc | 2nd exc   | 3rd exc | same handler thread? | Procedure        |
+    // | ------- | --------- | ------- | -------------------- | ---------------- |
+    // | any     |           |         |                      | normal handling  |
+    // | any     | any       |         | N                    | normal handling  |
+    // | any     | non-fatal |         | Y                    | refused          |
+    // | any     | fatal     |         | Y                    | recrash handling |
+    // | any     | fatal     | fatal   | Y                    | exit             |
     //
     // Where:
     // - Normal handling means build a standard crash report.
+    // - Refused means the event is turned away: code inside the pass raised it, nothing crashed.
     // - Recrash handling means build a minimal recrash report and be very cautious.
     // - Exit means `_exit(1)` immediately because we can't recover anymore.
     //
@@ -347,6 +351,17 @@ static KSCrash_MonitorContext *notifyException(const mach_port_t offendingThread
         // of the in-progress exceptions a chance to be reported.
         kscmr_disableAsyncSafeMonitors(&g_state.monitors);
         return &g_state.exitImmediatelyContext;
+    }
+
+    if (isCrashedDuringExceptionHandling && !initialRequirements.isFatal) {
+        // Code running inside a report pass on this thread (a report call's completion, a
+        // monitor's section writer, the app's report callbacks) raised an event of its own. That
+        // is not our handler crashing, and treating it as one would store a fatal report for a
+        // crash that never happened and switch crash detection off for the run. Refuse it, with
+        // whichever bail-out the event's own monitor reads, and give the slot straight back.
+        endHandlingException(thisThreadHandlerIndex);
+        return initialRequirements.yieldsToReportInFlight ? &g_state.reportInFlightContext
+                                                          : &g_state.exitImmediatelyContext;
     }
 
     if (isCrashedDuringExceptionHandling && wasCrashedDuringExceptionHandling) {

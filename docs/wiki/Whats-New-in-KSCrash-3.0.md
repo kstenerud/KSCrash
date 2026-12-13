@@ -227,6 +227,53 @@ first compiles clean and does nothing forever. A monitor that does not conform
 is left out of the stitch pass entirely rather than being called to return the
 report unchanged.
 
+## Writing a report from your own code
+
+A monitor is a detector: chosen at install and running for the whole run. Code
+that only has something to report now and then needs no monitor. Any code can
+write a report after install, from any thread:
+
+```swift
+extension ReportWriterID {
+    static let checkout: ReportWriterID = "com.example.checkout"
+}
+
+let id = try KSCrash.shared.report(.user, id: .checkout) { report in
+    report.crash.error.reason = "The payment sheet never appeared"
+}
+```
+
+KSCrash builds the report, hands it to the closure as the typed model to change
+in place, and stores the result, to be sent like any other report. The first
+argument is the report's error type. The writer's id is a stable name for the
+code that writes the report: the report carries it as `report.monitor_id`,
+which is how a reader tells one writer's reports from another's. Namespace it,
+since the ids of KSCrash's own monitors are refused.
+
+The call never ends the process. A report may still describe a fatal event,
+and the writer says so in the model.
+
+`capturing:` says what KSCrash records before the closure runs:
+
+- `.snapshot()`, the default, is for a report about this process now. KSCrash
+  records the process and the system as it does for any report, and runs the
+  app's report callbacks. It records no threads.
+  `.snapshot(omitting: .binaryImages)` leaves out the image list for a writer
+  that has no use for it, and the list is then never captured.
+- `.identity` records nothing beyond the report's own identity. It is for a
+  report about something else, such as another process or an earlier run,
+  whose writer supplies everything the report describes.
+
+Three things to know:
+
+- The closure runs while the report is being written, so it does not report
+  anything itself. If it throws, nothing is stored.
+- Every report counts toward `maxReportCount`, oldest deleted first.
+- A send skips reports of the current run. To send this one in the run that
+  wrote it, name the returned id in `sendReports(with:only:)`.
+
+KSCrash's own profiler and MetricKit reports are written through this call.
+
 ## Hangs as a stream
 
 `addHangObserver:` is replaced by `KSCrash.shared.hangEvents`, an
@@ -258,7 +305,7 @@ An event can now declare that it would rather be dropped than have its report
 written alongside one already in progress. The handler refuses it outright and
 says so through `refusedReportInFlight`.
 
-This matters for opportunistic captures, a profiler sample or an observed hang,
+This matters for opportunistic captures, a resource sample or an observed hang,
 where losing the event costs nothing and interleaving two report writes costs
 correctness. Events that must be recorded leave the flag clear and are never
 refused or delayed: a report write is far longer than any wait a crash path can

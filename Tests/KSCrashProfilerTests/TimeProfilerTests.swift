@@ -25,11 +25,12 @@
 //
 
 import Darwin
+import KSCrash
 import KSCrashRecording
 import KSCrashRecordingCore
+import KSCrashReportModel
 import XCTest
 
-@testable import KSCrashMonitorPlugins
 @testable import KSCrashProfiler
 
 // A sanitizer runtime exports a well-known init symbol once loaded, so a dlsym
@@ -790,19 +791,10 @@ final class TimeProfilerTests: XCTestCase {
 
     // MARK: - Write Report Tests
 
-    func testProfileMonitorIDMatchesTheReportWireFormat() {
-        // The monitor id doubles as the report's crash.error.type and its section key; the
-        // report model decodes CrashError.profile from the exact string "profile". Renaming
-        // the id silently breaks profile-report decoding.
-        XCTAssertEqual(ProfileMonitor.id, "profile")
-    }
-
-    func testProfileMonitorIsEnabledAfterSelfRegistration() {
-        // The profiler registers itself lazily, long after install ran the bulk enable pass,
-        // and kscm_addPluginMonitor registers without enabling. Before it enabled itself the flag
-        // stayed false for the process lifetime, so every hook the registry gates on
-        // isEnabled (notifyPost*, addContextualInfoToEvent) silently skipped the profiler.
-        XCTAssertTrue(ProfileMonitor.shared.isEnabled)
+    func testTheProfilersReportsCarryTheProfileID() {
+        // Readers find profile reports by this id. Renaming it silently hides every profile
+        // written afterwards from them.
+        XCTAssertEqual(ReportWriterID.profile.rawValue, "profile")
     }
 
     func testWriteReportCanBeCalled() {
@@ -849,74 +841,15 @@ final class TimeProfilerTests: XCTestCase {
     }
 }
 
-// MARK: - Monitor conformance
+// MARK: - The report's profile section
 
-final class ProfileMonitorConformanceTests: XCTestCase {
-    /// Runs `body` with `callbacks` standing in for the pipeline on the shared bridge, then
-    /// puts back whatever the bridge had before.
-    private func withStubPipeline(
-        _ callbacks: KSCrash_ExceptionHandlerCallbacks, _ body: (Monitor<ProfileMonitor>) throws -> Void
-    ) rethrows {
-        let bridge = ProfileMonitor.shared
-        let savedCallbacks = bridge.callbacks
-        defer {
-            if var callbacks = savedCallbacks {
-                withUnsafeMutablePointer(to: &callbacks) {
-                    bridge.api.pointee.`init`($0, bridge.api.pointee.context)
-                }
-            } else {
-                bridge.api.pointee.`init`(nil, bridge.api.pointee.context)
-            }
-        }
-        var callbacks = callbacks
-        withUnsafeMutablePointer(to: &callbacks) {
-            bridge.api.pointee.`init`($0, bridge.api.pointee.context)
-        }
-        try body(bridge)
-    }
-
-    private func makeProfile(named name: String) -> TimeProfile {
+final class ProfileReportSectionTests: XCTestCase {
+    private func makeProfile(named name: String, samples: [Sample] = [], truncated: Int = 0) -> TimeProfile {
         TimeProfile(
             id: UUID(), name: name, thread: pthread_mach_thread_np(pthread_self()),
-            startTime: Date(), startTimestampNs: 0, endTimestampNs: 1,
-            expectedSampleIntervalNs: 1, samples: []
+            startTime: Date(timeIntervalSince1970: 1_700_000_000), startTimestampNs: 100, endTimestampNs: 600,
+            expectedSampleIntervalNs: 10, samples: samples, truncatedSampleCount: truncated
         )
-    }
-
-    func testWriteReportDoesNotUseProfiledThreadAsExceptionSubject() throws {
-        var callbacks = KSCrash_ExceptionHandlerCallbacks()
-        callbacks.notify = { subjectThread, requirements in
-            // A sampled thread may be handling another report. Naming it here would
-            // make the profiler's independent report look like that handler recrashed.
-            XCTAssertEqual(subjectThread, thread_t(MACH_PORT_NULL))
-            XCTAssertEqual(requirements.isFatal, 0)
-            let context = UnsafeMutablePointer<KSCrash_MonitorContext>.allocate(capacity: 1)
-            context.initialize(to: KSCrash_MonitorContext())
-            return context
-        }
-        callbacks.handleWithResult = { context, result, finalize in
-            defer {
-                context?.deinitialize(count: 1)
-                context?.deallocate()
-            }
-            XCTAssertTrue(finalize)
-            XCTAssertEqual(context?.pointee.omitBinaryImages, true)
-            guard let result else { return }
-            withUnsafeMutableBytes(of: &result.pointee.path) { bytes in
-                let path = bytes.bindMemory(to: CChar.self)
-                _ = strlcpy(path.baseAddress!, "/tmp/kscrash-profile-report.json", path.count)
-            }
-        }
-
-        let profile = makeProfile(named: "report-subject")
-        XCTAssertNotEqual(profile.thread, thread_t(MACH_PORT_NULL))
-        try withStubPipeline(callbacks) { bridge in
-            // A URL proves the write reached both callbacks. Written through the bridge
-            // directly: the stub callbacks stand in for an install this test does not
-            // perform, and writeReport() throws without one.
-            XCTAssertEqual(
-                try profile._writeReport(through: bridge), URL(fileURLWithPath: "/tmp/kscrash-profile-report.json"))
-        }
     }
 
     func testWriteReportThrowsNotInstalledBeforeInstall() throws {
@@ -928,40 +861,49 @@ final class ProfileMonitorConformanceTests: XCTestCase {
         }
     }
 
-    func testWriteReportThrowsRefusedWhenThePipelineRefuses() throws {
-        var callbacks = KSCrash_ExceptionHandlerCallbacks()
-        callbacks.notify = { _, _ in nil }
-        try withStubPipeline(callbacks) { bridge in
-            XCTAssertThrowsError(try makeProfile(named: "refused")._writeReport(through: bridge)) {
-                XCTAssertEqual($0 as? ProfileReportError, .refused)
-            }
-        }
+    func testTheSectionCarriesTheProfilesOwnValues() {
+        let profile = makeProfile(named: "values", truncated: 3)
+        let section = profile.profileInfo()
+        XCTAssertEqual(section.name, "values")
+        XCTAssertEqual(section.id, profile.id.uuidString)
+        XCTAssertEqual(section.timeStartEpoch, 1_700_000_000 * 1_000_000_000)
+        XCTAssertEqual(section.timeStartUptime, 100)
+        XCTAssertEqual(section.timeEndUptime, 600)
+        XCTAssertEqual(section.duration, 500)
+        XCTAssertEqual(section.expectedSampleInterval, 10)
+        XCTAssertEqual(section.timeUnits, "nanoseconds")
+        XCTAssertEqual(section.truncatedCount, 3)
     }
 
-    func testWriteReportThrowsNotWrittenWhenThePipelineWritesNothing() throws {
-        var callbacks = KSCrash_ExceptionHandlerCallbacks()
-        callbacks.notify = { _, _ in
-            let context = UnsafeMutablePointer<KSCrash_MonitorContext>.allocate(capacity: 1)
-            context.initialize(to: KSCrash_MonitorContext())
-            return context
-        }
-        // Leaves the result empty: no report ID and no path.
-        callbacks.handleWithResult = { context, _, _ in
-            context?.deinitialize(count: 1)
-            context?.deallocate()
-        }
-        try withStubPipeline(callbacks) { bridge in
-            XCTAssertThrowsError(try makeProfile(named: "not-written")._writeReport(through: bridge)) {
-                XCTAssertEqual($0 as? ProfileReportError, .notWritten)
-            }
-        }
+    func testAProfileIsOnePrimaryThread() {
+        let section = makeProfile(named: "thread").profileInfo()
+        XCTAssertEqual(section.threads.count, 1)
+        XCTAssertEqual(section.threads.first?.index, 0)
+        XCTAssertEqual(section.threads.first?.primary, true)
     }
 
-    func testTheProfilerDeclaresItWritesAReportSection() {
-        // ProfileMonitor's whole job on the monitor layer is its report section, and that
-        // callback only runs because the type conforms to ReportSectionWriting. Dropping the
-        // conformance leaves the method behind as dead code and the hook NULL, which no other
-        // profiler test would notice: none of them write a report.
-        XCTAssertNotNil(ProfileMonitor.shared.api.pointee.writeInReportSection)
+    func testEachAddressIsOneFrameAndSamplesReferenceFramesByIndex() {
+        // Real code addresses, so each resolves to a frame of its own.
+        let first = unsafeBitCast(malloc as @convention(c) (Int) -> UnsafeMutableRawPointer?, to: UInt.self)
+        let second = unsafeBitCast(free as @convention(c) (UnsafeMutableRawPointer?) -> Void, to: UInt.self)
+        let samples = [
+            Sample(metadata: SampleMetadata(timestampBeginNs: 110, timestampEndNs: 115), addresses: [first, second]),
+            Sample(
+                metadata: SampleMetadata(timestampBeginNs: 120, timestampEndNs: 128),
+                addresses: [second, first, second]),
+        ]
+        let section = makeProfile(named: "frames", samples: samples).profileInfo()
+
+        XCTAssertEqual(section.frames.count, 2, "an address seen in several samples is one frame")
+        let written = try? XCTUnwrap(section.threads.first).samples
+        XCTAssertEqual(written?.map(\.frames), [[0, 1], [1, 0, 1]])
+        XCTAssertEqual(written?.map(\.count), [1, 1])
+        XCTAssertEqual(written?.map(\.timeStartUptime), [110, 120])
+        XCTAssertEqual(written?.map(\.timeEndUptime), [115, 128])
+        XCTAssertEqual(written?.map(\.duration), [5, 8])
+        for frame in section.frames {
+            XCTAssertNotNil(frame.objectUUID, "a frame names its image, which is why the report needs no image list")
+            XCTAssertNotNil(frame.instructionAddr)
+        }
     }
 }

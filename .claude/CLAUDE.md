@@ -45,6 +45,19 @@ never to the one in flight: a hang that started with the watchdog enabled
 finishes as though it still were. An event captures what it needs at its start,
 so nothing has to record updated state at its end to work out what to do.
 
+## Join the Pipeline, Don't Rebuild It
+
+New code that takes part in something KSCrash already does (writing a report,
+stitching, sending) joins it the way existing code does. Find how the current
+participants are called and be called the same way: a report write is one pass
+the pipeline owns from start to finish, and code that adds to a report runs as
+a callout inside it. A design that takes control away from the pipeline part
+way through has to rebuild every step that comes after, outside it, and each
+rebuilt step can drift from how every other report is handled. A step the
+pipeline already does that is missing from a new path, and needs patching back
+in, means the path left the pipeline too early. Move where the code runs; do
+not rebuild the step.
+
 ## Concurrency Primitives
 
 No Swift `actor`s or global actors in KSCrash. This is low-level code running

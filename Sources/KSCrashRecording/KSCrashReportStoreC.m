@@ -991,7 +991,7 @@ static char *readReportAtPath(const char *path, const char *reportID,
         }
 
         // Encode once at the bottom
-        NSData *encoded = [KSJSONCodec encode:report options:KSJSONEncodeOptionPretty error:nil];
+        NSData *encoded = [KSJSONCodec encode:report options:KSJSONEncodeOptionNone error:nil];
         if (!encoded) {
             KSLOG_ERROR(@"Failed to encode report at path: %s", path);
             setReadStatus(status, KSCrashReportReadStatusUnreadable);
@@ -1098,9 +1098,17 @@ bool kscrs_finalizeReport(const char *reportPath, const char *reportID)
         finalDict[KSCrashField_Report] = reportSection;
 
         // Encode once
-        NSData *encoded = [KSJSONCodec encode:finalDict options:KSJSONEncodeOptionPretty error:nil];
+        NSData *encoded = [KSJSONCodec encode:finalDict options:KSJSONEncodeOptionNone error:nil];
         if (!encoded) {
             KSLOG_ERROR(@"Failed to encode finalized report");
+            pthread_mutex_unlock(&g_mutex);
+            return false;
+        }
+        // The stitch can grow a report past what every reader reads back. Leave the report as
+        // it was written, which still reads and is stitched at delivery instead.
+        if (encoded.length > KSCRS_MAX_REPORT_SIZE) {
+            KSLOG_ERROR(@"Finalized report would be %lu bytes, more than the store reads back; leaving it unfinalized",
+                        (unsigned long)encoded.length);
             pthread_mutex_unlock(&g_mutex);
             return false;
         }
@@ -1217,7 +1225,7 @@ static NSData *payloadWithInjectedID(const char *report, int reportLength, const
             [section isKindOfClass:[NSDictionary class]] ? [section mutableCopy] : [NSMutableDictionary dictionary];
         reportSection[KSCrashField_ID] = @(reportID);
         root[KSCrashField_Report] = reportSection;
-        NSData *encoded = [KSJSONCodec encode:root options:KSJSONEncodeOptionPretty error:nil];
+        NSData *encoded = [KSJSONCodec encode:root options:KSJSONEncodeOptionNone error:nil];
         if (encoded != nil) {
             *statusOut = PayloadStatusInjected;
         }
@@ -1265,6 +1273,13 @@ bool kscrs_addUserReport(const char *report, int reportLength,
     }
     const char *bytes = payload != nil ? payload.bytes : report;
     int length = payload != nil ? (int)payload.length : reportLength;
+    // Every reader stops at KSCRS_MAX_REPORT_SIZE, so a larger file could be listed but never
+    // read: refuse it here, on the bytes actually written, rather than store it.
+    if ((size_t)length > KSCRS_MAX_REPORT_SIZE) {
+        KSLOG_ERROR(@"Report is %d bytes, more than the store reads back; not storing the report", length);
+        pthread_mutex_unlock(&g_mutex);
+        return false;
+    }
     char crashReportPath[KSCRS_MAX_PATH_LENGTH];
     // The id is the identity: re-adding an id already in the store overwrites
     // that report's file, so one id can never mean two files and a re-add is
