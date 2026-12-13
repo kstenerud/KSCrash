@@ -44,16 +44,16 @@ void resourcetest_arm(const char *sidecarPath)
 {
     strlcpy(g_sidecarPath, sidecarPath, sizeof(g_sidecarPath));
     KSCrashMonitorAPI *api = kscm_resource_getAPI();
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
     KSCrash_ExceptionHandlerCallbacks callbacks = { .getRunSidecarPath = testRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 }
 
 void resourcetest_disarm(void)
 {
     KSCrashMonitorAPI *api = kscm_resource_getAPI();
-    api->setEnabled(false, NULL);
+    api->onUninstall(NULL);
     KSCrash_ExceptionHandlerCallbacks callbacks = {};
     api->init(&callbacks, NULL);
     g_sidecarPath[0] = '\0';

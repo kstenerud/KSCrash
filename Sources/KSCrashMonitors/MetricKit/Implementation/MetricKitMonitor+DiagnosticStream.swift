@@ -36,7 +36,7 @@ import os.log
 //
 // On iOS, macOS, Mac Catalyst and visionOS 27 the monitor takes everything from the
 // `MetricManager` async streams and never registers the legacy `MXMetricManagerSubscriber`
-// (see `enabledDidChange`). Running both is not harmless: an opt-in
+// (see `install()`). Running both is not harmless: an opt-in
 // `MetricManager(enabledStateReportingDomains:)` receives no diagnostics at all while the legacy
 // subscriber is registered, and the two would deliver every crash and hang twice.
 //

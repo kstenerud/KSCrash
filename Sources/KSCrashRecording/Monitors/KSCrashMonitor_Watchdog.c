@@ -129,7 +129,7 @@
 //      hang was the cause of death.
 //
 // A hang follows the settings it started with. The hang-reporting setting is
-// read when the hang starts, and disabling the monitor during a hang lets that
+// read when the hang starts, and uninstalling the monitor during a hang lets that
 // hang finish as though it had not been: the monitor stops once it has.
 //
 // Sidecar files
@@ -157,7 +157,7 @@ typedef struct KSHangMonitor {
     // the monitor itself when it finally exits, avoiding a use-after-free if
     // destroy returns before the thread stops. That is all the thread frees:
     // no hang is in progress by then, and the run's sidecar path may belong to
-    // a monitor enabled since.
+    // a monitor installed since.
     _Atomic bool selfFreeOnExit;
 
     // Tells a stop posted to the main thread (stopAfterHang) whether this is
@@ -189,8 +189,8 @@ typedef struct KSHangMonitor {
     // seeing it active, so they do not start it again every threshold.
     bool hangFailed;
 
-    // Disabled. No new hang starts, and the one in progress finishes as though
-    // the monitor were still enabled; the monitor then stops (stopAfterHang).
+    // Uninstalled. No new hang starts, and the one in progress finishes as though
+    // the monitor were still installed; the monitor then stops (stopAfterHang).
     bool stopping;
 
     // True from the main run loop's BeforeWaiting until its next AfterWaiting.
@@ -231,14 +231,15 @@ typedef struct KSHangMonitor {
 #pragma mark - Globals -
 // ============================================================================
 
-static atomic_bool g_isEnabled = false;
+// Between an onInstall that started the monitor and the onUninstall after it.
+static atomic_bool g_isInstalled = false;
 static atomic_bool g_reportsHangs = false;
 static atomic_bool g_exitHandlerRegistered = false;
 static _Atomic uint64_t g_generation = 0;
 
-// The monitor in use, including one disabled during a hang it is still
+// The monitor in use, including one uninstalled during a hang it is still
 // finishing. Changed only under g_watchdogLock, which also orders a stop
-// against a re-enable that cancels it. Atomic because it is also read without
+// against a reinstall that cancels it. Atomic because it is also read without
 // that lock, from any thread (isFollowingHangs) and from the crash handler,
 // where a C11 atomic load is lock-free and async-signal-safe.
 // Lock order: g_watchdogLock, then a monitor's lock.
@@ -615,7 +616,7 @@ static void finishHang(KSHangMonitor *monitor, uint64_t endTimestamp, task_role_
         notifyHangChange(KSHangChangeTypeEnded, hang.timestamp, hang.endTimestamp);
     }
 
-    // Disabled during this hang, which has now finished as though it had not been.
+    // Uninstalled during this hang, which has now finished as though it had not been.
     if (stopping) {
         postStopAfterHang(monitor);
     }
@@ -681,7 +682,7 @@ static void watchdogTick(KSHangMonitor *monitor, uint64_t enter)
         os_unfair_lock_unlock(&monitor->lock);
         return;
     }
-    // A hang being finished is over, and a disabled monitor starts no new one.
+    // A hang being finished is over, and an uninstalled monitor starts no new one.
     if (monitor->hangEnding || (!monitor->hang.active && monitor->stopping)) {
         os_unfair_lock_unlock(&monitor->lock);
         return;
@@ -912,7 +913,7 @@ static KSHangMonitor *watchdog_create(CFRunLoopRef runLoop, double threshold)
     return monitor;
 }
 
-// Call only once the monitor is stopping with no hang active (setEnabled,
+// Call only once the monitor is stopping with no hang active (onUninstall,
 // stopAfterHang): no hang is then in progress or can start, so the monitor has
 // no report, sidecar or lifecycle flag of its own left to clean up.
 static void watchdog_destroy(KSHangMonitor *monitor)
@@ -956,7 +957,7 @@ static void watchdog_destroy(KSHangMonitor *monitor)
 }
 
 // Runs on the main thread, posted by finishHang once the hang the monitor was
-// disabled during has finished. A re-enable since then cancels it, and a monitor
+// uninstalled during has finished. A reinstall since then cancels it, and a monitor
 // destroyed since then is not this one: `generation` tells them apart even when a
 // later monitor got the same address.
 static void stopAfterHang(KSHangMonitor *monitor, uint64_t generation)
@@ -993,12 +994,13 @@ static void postStopAfterHang(KSHangMonitor *monitor)
 #pragma mark - Hang event API -
 // ============================================================================
 
-// Enabled, or disabled during a hang it is still finishing: that hang is
-// followed as though the monitor were enabled, which includes the crash
-// pipeline's contextual-info call, made only to monitors that say they are.
-static bool isFollowingHangs(void) { return atomic_load(&g_isEnabled) || atomic_load(&g_watchdog) != NULL; }
+// Installed, or uninstalled during a hang it is still finishing: that hang is
+// followed as though the monitor were still installed. The crash pipeline's
+// contextual-info call is the one part that does not carry on: the system makes
+// it only to a monitor it counts as running, which ends at the uninstall.
+static bool isFollowingHangs(void) { return atomic_load(&g_isInstalled) || atomic_load(&g_watchdog) != NULL; }
 
-bool kshang_isEnabled(void) { return isFollowingHangs(); }
+bool kshang_isRunning(void) { return isFollowingHangs(); }
 
 // ============================================================================
 #pragma mark - Monitor API -
@@ -1010,82 +1012,80 @@ static KSCrashMonitorFlag monitorFlags(__unused void *context) { return KSCrashM
 
 static void removeUnreportedHangAtExit(void);
 
-static void setEnabled(bool isEnabled, __unused void *context)
+static bool onInstall(__unused void *context)
 {
     const char *forceEnv = getenv("KSCRASH_FORCE_ENABLE_WATCHDOG");
     bool forceEnable = forceEnv && (strcmp(forceEnv, "1") == 0 || strcmp(forceEnv, "YES") == 0);
 
     if (!forceEnable && ksdebug_isBeingTraced()) {
-        KSLOG_DEBUG("Cannot run watchdog monitor while attached to a debugger.");
-        return;
+        return false;
     }
 
-    bool expectEnabled = !isEnabled;
-    if (!atomic_compare_exchange_strong(&g_isEnabled, &expectEnabled, isEnabled)) {
-        return;
+    atomic_store(&g_isInstalled, true);
+
+    // A monitor uninstalled during a hang is still finishing it. It carries on as
+    // the installed monitor, and only stops no more.
+    os_unfair_lock_lock(&g_watchdogLock);
+    KSHangMonitor *finishing = atomic_load(&g_watchdog);
+    if (finishing) {
+        os_unfair_lock_lock(&finishing->lock);
+        finishing->stopping = false;
+        os_unfair_lock_unlock(&finishing->lock);
+    }
+    os_unfair_lock_unlock(&g_watchdogLock);
+    if (finishing) {
+        return true;
     }
 
-    if (isEnabled) {
-        // A monitor disabled during a hang is still finishing it. It carries on as
-        // the enabled monitor, and only stops no more.
-        os_unfair_lock_lock(&g_watchdogLock);
-        KSHangMonitor *finishing = atomic_load(&g_watchdog);
-        if (finishing) {
-            os_unfair_lock_lock(&finishing->lock);
-            finishing->stopping = false;
-            os_unfair_lock_unlock(&finishing->lock);
-        }
-        os_unfair_lock_unlock(&g_watchdogLock);
-        if (finishing) {
-            return;
-        }
-
-        bool expectUnregistered = false;
-        if (atomic_compare_exchange_strong(&g_exitHandlerRegistered, &expectUnregistered, true)) {
-            atexit(removeUnreportedHangAtExit);
-        }
-
-        KSHangMonitor *monitor = watchdog_create(CFRunLoopGetMain(), KSHANG_THRESHOLD_SECONDS);
-        if (!monitor) {
-            atomic_store(&g_isEnabled, false);
-            return;
-        }
-        os_unfair_lock_lock(&g_watchdogLock);
-        atomic_store(&g_watchdog, monitor);
-        os_unfair_lock_unlock(&g_watchdogLock);
-    } else {
-        // A hang in progress finishes as though the monitor were still enabled, and
-        // the monitor stops after it (finishHang). Otherwise it stops now. Either way
-        // `stopping` is set first, under the lock the tick starts a hang under, so no
-        // new hang starts in between.
-        os_unfair_lock_lock(&g_watchdogLock);
-        KSHangMonitor *monitor = atomic_load(&g_watchdog);
-        bool finishesHangFirst = false;
-        if (monitor) {
-            os_unfair_lock_lock(&monitor->lock);
-            monitor->stopping = true;
-            finishesHangFirst = monitor->hang.active;
-            os_unfair_lock_unlock(&monitor->lock);
-            if (!finishesHangFirst) {
-                atomic_store(&g_watchdog, NULL);
-            }
-        }
-        os_unfair_lock_unlock(&g_watchdogLock);
-
-        if (monitor && !finishesHangFirst) {
-            watchdog_destroy(monitor);
-        }
+    bool expectUnregistered = false;
+    if (atomic_compare_exchange_strong(&g_exitHandlerRegistered, &expectUnregistered, true)) {
+        atexit(removeUnreportedHangAtExit);
     }
+
+    KSHangMonitor *monitor = watchdog_create(CFRunLoopGetMain(), KSHANG_THRESHOLD_SECONDS);
+    if (!monitor) {
+        atomic_store(&g_isInstalled, false);
+        return false;
+    }
+    os_unfair_lock_lock(&g_watchdogLock);
+    atomic_store(&g_watchdog, monitor);
+    os_unfair_lock_unlock(&g_watchdogLock);
+    return true;
 }
 
-static bool isEnabled(__unused void *context) { return isFollowingHangs(); }
+static void onUninstall(__unused void *context)
+{
+    atomic_store(&g_isInstalled, false);
+
+    // A hang in progress finishes as though the monitor were still installed, and
+    // the monitor stops after it (finishHang). Otherwise it stops now. Either way
+    // `stopping` is set first, under the lock the tick starts a hang under, so no
+    // new hang starts in between.
+    os_unfair_lock_lock(&g_watchdogLock);
+    KSHangMonitor *monitor = atomic_load(&g_watchdog);
+    bool finishesHangFirst = false;
+    if (monitor) {
+        os_unfair_lock_lock(&monitor->lock);
+        monitor->stopping = true;
+        finishesHangFirst = monitor->hang.active;
+        os_unfair_lock_unlock(&monitor->lock);
+        if (!finishesHangFirst) {
+            atomic_store(&g_watchdog, NULL);
+        }
+    }
+    os_unfair_lock_unlock(&g_watchdogLock);
+
+    if (monitor && !finishesHangFirst) {
+        watchdog_destroy(monitor);
+    }
+}
 
 static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *context)
 {
     g_callbacks = *callbacks;
 }
 
-/** Called by the crash handling pipeline on every enabled monitor.
+/** Called by the crash handling pipeline on every running monitor.
  *
  * With hang reporting off, a hang is reported on its own only when it ends the
  * process, and a fatal event during the hang means it did not: its report is
@@ -1110,7 +1110,7 @@ static void addContextualInfoToEvent(struct KSCrash_MonitorContext *eventContext
     }
 }
 
-// Registered once, the first time the monitor is enabled. A normal exit is not a
+// Registered once, the first time the monitor is installed. A normal exit is not a
 // fatal event, so addContextualInfoToEvent never sees it, and the main thread does
 // not go idle again to end the hang. With hang reporting off, a hang still in
 // progress at exit did not end the process either: its report goes, exactly as for
@@ -1119,7 +1119,7 @@ static void addContextualInfoToEvent(struct KSCrash_MonitorContext *eventContext
 // attached yet (the report is still being written) means no report is removed.
 static void removeUnreportedHangAtExit(void)
 {
-    // Under g_watchdogLock: a disable on another thread can otherwise free the
+    // Under g_watchdogLock: an uninstall on another thread can otherwise free the
     // monitor between loading it and taking its lock.
     char path[PATH_MAX] = { 0 };
     os_unfair_lock_lock(&g_watchdogLock);
@@ -1152,7 +1152,7 @@ void kscm_watchdog_testcode_runExitHandler(void)
 }
 
 __attribute__((unused))  // For tests. Declared as extern in TestCase
-// Whether a monitor is still running: enabled, or disabled during a hang it has
+// Whether a monitor is still running: installed, or uninstalled during a hang it has
 // not finished yet.
 bool kscm_watchdog_testcode_isRunning(void)
 {
@@ -1166,7 +1166,7 @@ __attribute__((unused))  // For tests. Declared as extern in TestCase
 // Replays a tick that measured the main thread as busy since long ago, then
 // took the lock only after the main thread went idle (and, with
 // `mainWokeAgain`, woke again). Returns whether that tick started a hang. Call
-// on the main thread while the monitor is enabled.
+// on the main thread while the monitor is installed.
 bool kscm_watchdog_testcode_staleTickStartsHang(bool mainWokeAgain)
 {
     KSHangMonitor *monitor = atomic_load(&g_watchdog);
@@ -1201,8 +1201,8 @@ KSCrashMonitorAPI *kscm_watchdog_getAPI(void)
         api.init = monitorInit;
         api.monitorId = monitorId;
         api.monitorFlags = monitorFlags;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
         api.addContextualInfoToEvent = addContextualInfoToEvent;
         api.createStitchedReport = kscm_watchdog_createStitchedReport;
         // Watchdog is last among the sidecar layers so its fatality resolution on its own

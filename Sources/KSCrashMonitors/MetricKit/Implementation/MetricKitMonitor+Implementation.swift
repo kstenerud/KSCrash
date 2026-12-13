@@ -42,40 +42,43 @@ import os.log
 @available(watchOS, unavailable)
 extension MetricKitMonitor {
 
-    /// Called only when the system's enabled state for the monitor actually changes, so a repeated
-    /// enable or disable never reaches here. Enabling and disabling concurrently is not supported:
-    /// the calls can then arrive in the opposite order to the state.
-    public func enabledDidChange(_ isEnabled: Bool) {
+    /// The system calls `install()` only for a monitor that is not running, and `uninstall()`
+    /// only for one that is, so neither arrives twice in a row. Installing and uninstalling
+    /// concurrently is not supported: the calls can then arrive in the opposite order.
+    public func install() -> Bool {
         #if KSCRASH_HAS_METRICKIT_LEGACY
             // Exactly one API per process: the 27 `MetricManager` streams where the OS and the
             // build have them, the legacy subscriber everywhere else. Never both (see
             // MetricKitMonitor+DiagnosticStream).
-            if isEnabled {
-                if usesDiagnosticStreams {
-                    #if KSCRASH_HAS_METRICKIT_27_PLUS
-                        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) {
-                            startDiagnosticReporting()
-                        }
-                    #endif
-                } else {
-                    MXMetricManager.shared.add(self)
-                    os_log(.default, log: metricKitLog, "[MONITORS] Subscribed to MXMetricManager")
-                }
-
-                if configuration.threadcrumbEnabled {
-                    encodeRunIdThreadcrumb()
-                }
+            if usesDiagnosticStreams {
+                #if KSCRASH_HAS_METRICKIT_27_PLUS
+                    if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) {
+                        startDiagnosticReporting()
+                    }
+                #endif
             } else {
-                if usesDiagnosticStreams {
-                    #if KSCRASH_HAS_METRICKIT_27_PLUS
-                        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) {
-                            stopDiagnosticReporting()
-                        }
-                    #endif
-                } else {
-                    MXMetricManager.shared.remove(self)
-                    os_log(.default, log: metricKitLog, "[MONITORS] Unsubscribed from MXMetricManager")
-                }
+                MXMetricManager.shared.add(self)
+                os_log(.default, log: metricKitLog, "[MONITORS] Subscribed to MXMetricManager")
+            }
+
+            if configuration.threadcrumbEnabled {
+                encodeRunIdThreadcrumb()
+            }
+        #endif
+        return true
+    }
+
+    public func uninstall() {
+        #if KSCRASH_HAS_METRICKIT_LEGACY
+            if usesDiagnosticStreams {
+                #if KSCRASH_HAS_METRICKIT_27_PLUS
+                    if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) {
+                        stopDiagnosticReporting()
+                    }
+                #endif
+            } else {
+                MXMetricManager.shared.remove(self)
+                os_log(.default, log: metricKitLog, "[MONITORS] Unsubscribed from MXMetricManager")
             }
         #endif
     }

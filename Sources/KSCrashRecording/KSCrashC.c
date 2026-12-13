@@ -288,7 +288,7 @@ static bool readOrCreateDeviceID(const char *path, char outDeviceID[KSID_SIZE])
 }
 
 /** Publishes the device ID kept in Data/device_id, which stays for as long as the app is installed.
- *  Must be called after the Data directory exists, and before the monitors are enabled.
+ *  Must be called after the Data directory exists, and before the monitors are installed.
  */
 static void loadDeviceID(const char *installPath)
 {
@@ -1012,22 +1012,22 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     }
 
     // Monitor startup is four steps, order matters:
-    //  1. enableMonitors         — installs signal/mach handlers, creates sidecars for the current run.
-    //  2. postMonitorsEnabled    — monitors populate current-run sidecar data that RunContext needs
-    //                              (e.g. BootTime writes kern.boottime so reboot detection works).
-    //  3. RunContext init        — reads *previous* run's sidecars, compares against current, determines
-    //                              the termination reason.
-    //  4. postSystemEnable       — tells monitors RunContext is ready so they can act on previous-run data
-    //                              (e.g. Termination injects a report, Memory checks for OOM).
+    //  1. installMonitors          — sets signal/mach handlers, creates sidecars for the current run.
+    //  2. allMonitorsInstalled     — monitors populate current-run sidecar data that RunContext needs
+    //                                (e.g. BootTime writes kern.boottime so reboot detection works).
+    //  3. RunContext init          — reads *previous* run's sidecars, compares against current,
+    //                                determines the termination reason.
+    //  4. runContextReady          — tells monitors RunContext is ready so they can act on previous-run
+    //                                data (e.g. Termination injects a report, Memory checks for OOM).
     // The required monitors are always in the set, so a false here is a
     // registry failure, never an empty selection.
     atomic_store(&g_acceptsReports, true);
-    if (kscm_enableMonitors() == false) {
+    if (kscm_installMonitors() == false) {
         atomic_store(&g_acceptsReports, false);
-        KSLOG_ERROR("The crash monitors could not be enabled");
+        KSLOG_ERROR("None of the crash monitors could be installed");
         return failInstall(failure, KSCrashInstallErrorCouldNotInitializeCrashState, NULL, 0, NULL);
     }
-    kscm_notifyPostMonitorsEnabled();
+    kscm_notifyAllMonitorsInstalled();
     ksruncontext_init(getRunSidecarPathForRunIDCallback);
     // g_reportStoreConfig has the resolved default path, whereas `configuration`
     // still holds whatever the caller passed in (NULL is valid there). Skip
@@ -1040,7 +1040,7 @@ static KSCrashInstallErrorCode install(const char *const installPath, KSCrashCCo
     if (g_reportStoreConfig.maxRunSummaryCount > 0) {
         ksruncontext_persistPreviousRunSummary(g_reportStoreConfig.runSummariesPath);
     }
-    kscm_notifyPostSystemEnable();
+    kscm_notifyRunContextReady();
 
     g_installed = true;
     KSLOG_DEBUG("Installation complete.");
@@ -1111,11 +1111,11 @@ static KSCrashInstallErrorCode installForCorpseReporting(const char *const insta
     }
     // Plugins are excluded from the "any crash monitor active" verdict by design, and a
     // reporter-only process has no crash monitors, so the verdict is meaningless here.
-    (void)kscm_enableMonitors();
-    // Same post-enable step as kscrash_install. kscm_notifyPostSystemEnable is deliberately
+    (void)kscm_installMonitors();
+    // Same post-install step as kscrash_install. kscm_notifyRunContextReady is deliberately
     // NOT fired: its contract is "RunContext is ready", and RunContext never initializes in
     // extension mode.
-    kscm_notifyPostMonitorsEnabled();
+    kscm_notifyAllMonitorsInstalled();
 
     g_installed = true;
     KSLOG_DEBUG("Extension installation complete.");

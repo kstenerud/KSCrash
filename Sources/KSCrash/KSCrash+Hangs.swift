@@ -73,7 +73,7 @@ private final class HangEventHub: Sendable {
         // moment to add memory pressure. 64 outlasts any real consumer lag;
         // past it the oldest events drop first.
         AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
-            guard kshang_isEnabled() else {
+            guard kshang_isRunning() else {
                 continuation.finish()
                 return
             }

@@ -198,14 +198,18 @@ typedef struct {
 // ============================================================================
 
 static struct {
-    _Atomic(KSCM_InstalledState) installedState;
-    atomic_bool isEnabled;
+    _Atomic(KSCM_HandlerState) handlerState;
+    atomic_bool isRunning;
     ExceptionContext contexts[kContextCount];
     KSCrash_ExceptionHandlerCallbacks callbacks;
     int currentRestorePoint;
 } g_state;
 
-static bool isEnabled(__unused void *context) { return g_state.isEnabled && g_state.installedState == KSCM_Installed; }
+/** Whether this monitor deals with what reaches its handler. Once in place the handler is
+ *  never taken out to stop the monitor, since that would cut off whoever is chained behind
+ *  it, so it checks this and passes the event on when the monitor is not running.
+ */
+static bool isRunning(void) { return g_state.isRunning && g_state.handlerState == KSCM_HandlerSet; }
 
 // ============================================================================
 #pragma mark - Utility -
@@ -567,12 +571,12 @@ static void *exceptionHandlerThreadMain(void *data)
             KSLOG_DEBUG("Thread %s: Receive failed, stopping the handler", ctx->threadName);
             // Once the other handler has taken the monitor down, the ports may already belong to
             // someone registered since, so they are left alone then.
-            if (g_state.installedState != KSCM_Uninstalled) {
+            if (g_state.handlerState != KSCM_HandlerRestored) {
                 restoreOriginalExceptionPorts();
             }
             deallocExceptionHandler(ctx);
             // Stored last: a thread that sees it can take that this one is done with its context.
-            g_state.installedState = KSCM_Uninstalled;
+            g_state.handlerState = KSCM_HandlerRestored;
             return NULL;
         }
         // Another process's message, or a body error: the header arrived but a port right in the body
@@ -589,7 +593,7 @@ static void *exceptionHandlerThreadMain(void *data)
     // We start by restoring the ports for the next level exception handler
     // in case we crash while handling this exception.
 
-    if (isEnabled(NULL)) {
+    if (isRunning()) {
         if (restoreNextLevelExceptionPorts(ctx)) {
             KSLOG_DEBUG("Thread %s: Handling mach exception %x", ctx->threadName, exc);
             ctx->isHandlingException = true;
@@ -604,7 +608,7 @@ static void *exceptionHandlerThreadMain(void *data)
     // Regardless of whether we managed to deal with the exception or not,
     // we restore the original handlers and then send a suitable mach reply.
     KSLOG_DEBUG("Thread %s: Restoring original exception ports", ctx->threadName);
-    g_state.installedState = KSCM_Uninstalled;
+    g_state.handlerState = KSCM_HandlerRestored;
     restoreOriginalExceptionPorts();
     KSLOG_DEBUG("Thread %s: Replying to exception message", ctx->threadName);
     unblockExceptionSignals();
@@ -678,21 +682,21 @@ static bool startNewExceptionHandler(int contextIndex, const char *threadName)
     return true;
 
 onFailure:
-    g_state.installedState = KSCM_FailedInstall;
+    g_state.handlerState = KSCM_HandlerFailed;
     deallocExceptionHandler(ctx);
     return false;
 }
 
-static void install(void)
+static void setHandler(void)
 {
-    KSCM_InstalledState expectedState = KSCM_NotInstalled;
-    if (!atomic_compare_exchange_strong(&g_state.installedState, &expectedState, KSCM_Installed)) {
+    KSCM_HandlerState expectedState = KSCM_HandlerNotSet;
+    if (!atomic_compare_exchange_strong(&g_state.handlerState, &expectedState, KSCM_HandlerSet)) {
         return;
     }
 
     if (!saveExceptionPortsRestorePoint(kContextIdxSystem)) {
-        KSLOG_ERROR("Could not save the original mach exception ports. Disabling the mach exception handler.");
-        g_state.installedState = KSCM_FailedInstall;
+        KSLOG_ERROR("Could not save the original mach exception ports. The mach exception handler is not set.");
+        g_state.handlerState = KSCM_HandlerFailed;
         return;
     }
 
@@ -717,17 +721,23 @@ static KSCrashMonitorFlag monitorFlags(__unused void *context)
     return KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagDebuggerUnsafe;
 }
 
-static void setEnabled(bool enabled, __unused void *context)
+static bool onInstall(__unused void *context)
 {
-    bool expectedState = !enabled;
-    if (!atomic_compare_exchange_strong(&g_state.isEnabled, &expectedState, enabled)) {
-        // We were already in the expected state
-        return;
+    // Running before the handler goes in, so the handler deals with an event from its first
+    // moment in place.
+    g_state.isRunning = true;
+    setHandler();
+    if (g_state.handlerState != KSCM_HandlerSet) {
+        g_state.isRunning = false;
+        return false;
     }
+    return true;
+}
 
-    if (enabled) {
-        install();
-    }
+static void onUninstall(__unused void *context)
+{
+    // The handler stays in place and passes on what reaches it.
+    g_state.isRunning = false;
 }
 
 static void addContextualInfoToEvent(__unused struct KSCrash_MonitorContext *eventContext, __unused void *context) {}
@@ -747,15 +757,15 @@ KSCrashMonitorAPI *kscm_machexception_getAPI(void)
         api.init = init;
         api.monitorId = monitorId;
         api.monitorFlags = monitorFlags;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
         api.addContextualInfoToEvent = addContextualInfoToEvent;
 #endif
     }
     return &api;
 }
 
-/** Takes the monitor down completely, so that the next setEnabled(true) installs it afresh. Each
+/** Takes the monitor down completely, so that the next onInstall sets the handler afresh. Each
  * handler's port is destroyed, which ends its thread the way any failed receive does: the thread
  * puts the original ports back and frees its context. Call it with no exception being handled.
  *
@@ -772,22 +782,22 @@ bool kscm_machexception_testcode_uninstall(void)
         if (!MACH_PORT_VALID(port)) {
             continue;
         }
-        // The thread reads the state when its receive fails and stores Uninstalled once it is done
-        // with its context. Setting it back to Installed before each one is ended orders this
+        // The thread reads the state when its receive fails and stores HandlerRestored once it is done
+        // with its context. Setting it back to HandlerSet before each one is ended orders this
         // thread's earlier writes before that thread, and seeing its store orders the next install
         // after it.
-        g_state.installedState = KSCM_Installed;
+        g_state.handlerState = KSCM_HandlerSet;
         mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
         bool ended = false;
-        for (int attempt = 0; attempt < 500 && !(ended = g_state.installedState == KSCM_Uninstalled); attempt++) {
+        for (int attempt = 0; attempt < 500 && !(ended = g_state.handlerState == KSCM_HandlerRestored); attempt++) {
             usleep(10000);
         }
         if (!ended) {
             return false;
         }
     }
-    g_state.isEnabled = false;
-    g_state.installedState = KSCM_NotInstalled;
+    g_state.isRunning = false;
+    g_state.handlerState = KSCM_HandlerNotSet;
     return true;
 #else
     return true;

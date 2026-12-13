@@ -45,8 +45,26 @@ jobs:
 
       - name: Run Tests with ${{ matrix.name }}
         run: |
-          swift test --sanitize=${{ matrix.sanitizer }} 2>&1 | tee sanitizer-output.log
-          exit ${PIPESTATUS[0]}
+          set -o pipefail
+          mkdir -p crash-logs
+          (swift test --sanitize=${{ matrix.sanitizer }} 2>&1 | tee sanitizer-output.log) &
+          tests=$!
+          # A run takes about four minutes. One still going at twenty is stuck, and the step
+          # timeout would kill it with nothing to show where, so sample every test process first.
+          for _ in $(seq 1 1200); do
+            kill -0 $tests 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 $tests 2>/dev/null; then
+            echo "::error::The tests were still running after 20 minutes; sampling them."
+            for p in $(pgrep -x xctest); do
+              sample $p 10 -file crash-logs/hang-xctest-$p.txt || true
+            done
+            pkill -x xctest || true
+            wait $tests || true
+            exit 1
+          fi
+          wait $tests
         timeout-minutes: 30
 
       - name: Collect Crash Logs

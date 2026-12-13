@@ -130,7 +130,7 @@ extern bool kscm_watchdog_testcode_isRunning(void);
  * finishes before a disabled monitor stops. Returns whether it stopped. */
 static BOOL stopWatchdog(void)
 {
-    kscm_watchdog_getAPI()->setEnabled(false, NULL);
+    kscm_watchdog_getAPI()->onUninstall(NULL);
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
     while (kscm_watchdog_testcode_isRunning() && deadline.timeIntervalSinceNow > 0) {
         [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
@@ -286,13 +286,13 @@ static BOOL waitIdleForRecordedChange(KSHangChangeType change, NSTimeInterval ti
     [super tearDown];
 }
 
-- (void)testIsEnabledTracksSetEnabled
+- (void)testIsRunningTracksInstallAndUninstall
 {
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(kshang_isEnabled());
+    api->onInstall(NULL);
+    XCTAssertTrue(kshang_isRunning());
     XCTAssertTrue(stopWatchdog());
-    XCTAssertFalse(kshang_isEnabled());
+    XCTAssertFalse(kshang_isRunning());
 }
 
 #pragma mark - Hang Detection Tests
@@ -324,7 +324,7 @@ static void captureHangStart(KSHangChangeType change, uint64_t start, uint64_t e
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = callbacksWithHandle(stubHandle);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     KSSempahore *waiter = [KSSempahore withValue:0];
     HangCapture capture = { .waiter = waiter };
@@ -350,7 +350,7 @@ static void captureHangStart(KSHangChangeType change, uint64_t start, uint64_t e
     atomic_store(&g_mainSuspendCountAtNotify, -1);
     g_notifyCalled = [KSSempahore withValue:0];
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue([g_notifyCalled waitForTimeInterval:5]);
 
@@ -409,7 +409,7 @@ static void stubHandleUntilTheHangEnds(__unused KSCrash_MonitorContext *context,
     atomic_store(&g_endedAt, 0);
     KSHangEventCallback previous = kshang_setHangEventCallback(captureHangChanges);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue([g_reportBeingWritten waitForTimeInterval:5]);
     letMainThreadGoIdle();
@@ -466,7 +466,7 @@ static KSHangSidecar sidecarOnDisk(void)
     startRecordingHangChanges();
     KSHangEventCallback previous = kshang_setHangEventCallback(recordHangChange);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue([g_reportWriteStarted waitForTimeInterval:5]);
     XCTAssertEqual(sidecarOnDisk().magic, KSHANG_SIDECAR_MAGIC);
@@ -508,7 +508,7 @@ static void stubHandleCheckingTheSidecar(__unused KSCrash_MonitorContext *contex
     g_reportStarted = [KSSempahore withValue:0];
     atomic_store(&g_sidecarExistedWhenReportStarted, false);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue([g_reportStarted waitForTimeInterval:5]);
     XCTAssertTrue(atomic_load(&g_sidecarExistedWhenReportStarted));
@@ -555,7 +555,7 @@ static BOOL startHangWithReport(BOOL reportsHangs, KSHangEventCallback *previous
     *previous = kshang_setHangEventCallback(signalHangUpdated);
     kscm_watchdog_setReportsHangs(reportsHangs);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
     return [g_hangUpdated waitForTimeInterval:5];
 }
 
@@ -659,15 +659,15 @@ static FatalEventOutcome normalExitDuringAHang(BOOL reportsHangs)
     KSHangEventCallback previous = NULL;
     XCTAssertTrue(startHangWithReport(NO, &previous));
 
-    kscm_watchdog_getAPI()->setEnabled(false, NULL);
+    kscm_watchdog_getAPI()->onUninstall(NULL);
     XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:g_fatalTestReportPath]);
-    XCTAssertTrue(kscm_watchdog_getAPI()->isEnabled(NULL), @"still following the hang");
+    XCTAssertTrue(kshang_isRunning(), @"still following the hang");
 
     XCTAssertTrue(stopWatchdog());
     XCTAssertTrue([g_reportedHangEnded waitForTimeInterval:0]);
     XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:g_fatalTestReportPath],
                    @"hang reporting was off when the hang started");
-    XCTAssertFalse(kscm_watchdog_getAPI()->isEnabled(NULL));
+    XCTAssertFalse(kshang_isRunning());
     endHangTest(previous);
 }
 
@@ -676,8 +676,8 @@ static FatalEventOutcome normalExitDuringAHang(BOOL reportsHangs)
     KSHangEventCallback previous = NULL;
     XCTAssertTrue(startHangWithReport(NO, &previous));
 
-    kscm_watchdog_getAPI()->setEnabled(false, NULL);
-    kscm_watchdog_getAPI()->setEnabled(true, NULL);
+    kscm_watchdog_getAPI()->onUninstall(NULL);
+    kscm_watchdog_getAPI()->onInstall(NULL);
     letMainThreadGoIdle();
     XCTAssertTrue([g_reportedHangEnded waitForTimeInterval:5]);
 
@@ -718,7 +718,7 @@ static FatalEventOutcome normalExitDuringAHang(BOOL reportsHangs)
     startRecordingHangChanges();
     KSHangEventCallback previous = kshang_setHangEventCallback(recordHangChange);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeUpdated, 5));
     letMainThreadGoIdle();
@@ -757,7 +757,7 @@ static void stubHandleNotingStarted(KSCrash_MonitorContext *context, KSCrash_Rep
     startRecordingHangChanges();
     KSHangEventCallback previous = kshang_setHangEventCallback(recordHangChange);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeStarted, 5));
     XCTAssertTrue(stopWatchdog());
@@ -782,7 +782,7 @@ static bool stubUnwritableRunSidecarPath(__unused const char *monitorId, char *p
     startRecordingHangChanges();
     KSHangEventCallback previous = kshang_setHangEventCallback(recordHangChange);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeFailed, 5));
     // A few more thresholds: the failed hang is neither updated nor started again.
@@ -803,7 +803,7 @@ static bool stubUnwritableRunSidecarPath(__unused const char *monitorId, char *p
     startRecordingHangChanges();
     KSHangEventCallback previous = kshang_setHangEventCallback(recordHangChange);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeFailed, 5));
     XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:g_runSidecarPath]);
@@ -826,7 +826,7 @@ static bool stubUnwritableRunSidecarPath(__unused const char *monitorId, char *p
     startRecordingHangChanges();
     KSHangEventCallback previous = kshang_setHangEventCallback(recordHangChange);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue(waitForRecordedChange(KSHangChangeTypeStarted, 5));
     XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:g_runSidecarPath]);
@@ -882,7 +882,7 @@ static void stubHandleFollowingThePlan(KSCrash_MonitorContext *context, KSCrash_
     startRecordingHangChanges();
     KSHangEventCallback previous = kshang_setHangEventCallback(recordHangChange);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue([g_notifyEntered waitForTimeInterval:5]);
     letMainThreadGoIdle();
@@ -910,7 +910,7 @@ extern bool kscm_watchdog_testcode_staleTickStartsHang(bool mainWokeAgain);
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = callbacksWithHandle(stubHandle);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertFalse(kscm_watchdog_testcode_staleTickStartsHang(false), @"The main thread went idle");
     XCTAssertFalse(kscm_watchdog_testcode_staleTickStartsHang(true), @"The main thread went idle and woke");
@@ -936,7 +936,7 @@ extern bool kscm_watchdog_testcode_staleTickStartsHang(bool mainWokeAgain);
     KSHangEventCallback previous = kshang_setHangEventCallback(captureHangStart);
 
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue([waiter waitForTimeInterval:5], @"A yielded hang must still report that it started");
     XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:g_runSidecarPath],
@@ -965,7 +965,7 @@ extern bool kscm_watchdog_testcode_staleTickStartsHang(bool mainWokeAgain);
     g_stubNotifyThread = (thread_t)~0u;
     g_notifyCalled = [KSSempahore withValue:0];
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     XCTAssertTrue([g_notifyCalled waitForTimeInterval:5]);
 
@@ -1015,7 +1015,7 @@ static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = callbacksWithHandle(stubHandle);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
     ksapp_testcode_publishTransitionState(KSCrashAppTransitionStateActive);
 
     KSHangSidecar sidecar = sidecarOfTheHangStartedOnEnable();
@@ -1030,7 +1030,7 @@ static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = callbacksWithHandle(stubHandle);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     KSHangSidecar sidecar = sidecarOfTheHangStartedOnEnable();
     XCTAssertEqual(sidecar.magic, KSHANG_SIDECAR_MAGIC);
@@ -1043,7 +1043,7 @@ static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = callbacksWithHandle(stubHandle);
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 
     KSSempahore *waiter = [KSSempahore withValue:0];
     HangCapture capture = { .waiter = waiter };
@@ -1081,63 +1081,56 @@ static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
 - (void)testInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
     XCTAssertTrue(stopWatchdog());
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertFalse(kshang_isRunning());
 }
 
 - (void)testDoubleInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
 
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
     XCTAssertTrue(stopWatchdog());
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertFalse(kshang_isRunning());
     XCTAssertTrue(stopWatchdog());
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertFalse(kshang_isRunning());
 }
 
-- (void)testReenableAfterDisable
+- (void)testReinstallAfterUninstall
 {
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
 
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
     XCTAssertTrue(stopWatchdog());
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertFalse(kshang_isRunning());
 
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
     XCTAssertTrue(stopWatchdog());
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertFalse(kshang_isRunning());
 }
 
-- (void)testCleanEnableDisable
+- (void)testCleanInstallUninstall
 {
     // Enable and disable multiple times to verify clean lifecycle
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
     for (int i = 0; i < 5; i++) {
-        api->setEnabled(true, NULL);
-        XCTAssertTrue(api->isEnabled(NULL));
+        XCTAssertTrue(api->onInstall(NULL));
         [NSThread sleepForTimeInterval:0.1];
         XCTAssertTrue(stopWatchdog());
-        XCTAssertFalse(api->isEnabled(NULL));
+        XCTAssertFalse(kshang_isRunning());
     }
 }
 
-- (void)testRapidEnableDisable
+- (void)testRapidInstallUninstall
 {
     // Rapid enable/disable without sleep
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
     for (int i = 0; i < 10; i++) {
-        api->setEnabled(true, NULL);
-        XCTAssertTrue(api->isEnabled(NULL));
+        XCTAssertTrue(api->onInstall(NULL));
         XCTAssertTrue(stopWatchdog());
-        XCTAssertFalse(api->isEnabled(NULL));
+        XCTAssertFalse(kshang_isRunning());
     }
 }
 

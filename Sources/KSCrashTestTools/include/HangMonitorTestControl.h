@@ -47,7 +47,7 @@ extern "C" {
  */
 void hangtest_arm(void);
 
-/** Disables the monitor and waits for it to stop, letting a hang in progress finish. */
+/** Uninstalls the monitor and waits for it to stop, letting a hang in progress finish. */
 void hangtest_disarm(void);
 
 /** Whether the monitor is currently watching the main thread. */

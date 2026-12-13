@@ -98,14 +98,14 @@ void hangtest_arm(void)
                                                     .handleWithResult = stubHandleWithResult,
                                                     .getRunSidecarPath = stubRunSidecarPath };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 }
 
 void hangtest_disarm(void)
 {
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
-    api->setEnabled(false, NULL);
-    // A hang in progress finishes before a disabled monitor stops, and the main
+    api->onUninstall(NULL);
+    // A hang in progress finishes before an uninstalled monitor stops, and the main
     // thread is what ends it, so let the main thread go idle until it has.
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
     while (kscm_watchdog_testcode_isRunning() && deadline.timeIntervalSinceNow > 0) {
@@ -122,4 +122,4 @@ void hangtest_disarm(void)
     unsetenv("KSCRASH_FORCE_ENABLE_WATCHDOG");
 }
 
-bool hangtest_isArmed(void) { return kshang_isEnabled(); }
+bool hangtest_isArmed(void) { return kshang_isRunning(); }

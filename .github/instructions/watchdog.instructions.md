@@ -91,11 +91,15 @@ made, it is recorded here.
   leaves a sidecar no report points at, which the next send reclaims, rather
   than a report with no sidecar to say its hang recovered.
 - **A hang follows the settings it started with.** The hang-reporting setting is
-  read when the hang starts. Turning the watchdog off during a hang lets that
-  hang finish as though it were still on (the monitor still answers enabled, so
-  the crash pipeline still calls it), and the monitor stops once it has. Turning
-  it back on before then keeps following the same hang. Only tests turn a
-  monitor off mid-run: the monitors are fixed once enabled
+  read when the hang starts. Uninstalling the watchdog during a hang lets that
+  hang finish as though it were still installed, and the monitor stops once it
+  has. Installing it again before then keeps following the same hang.
+  `kshang_isRunning` answers true until the hang is finished. One part does
+  not carry on: the system holds whether a monitor is running, and stops
+  counting the watchdog at the uninstall, so from then the crash pipeline no
+  longer makes its contextual-info call to it, and a fatal event before the
+  hang ends is not tied to that hang. Only tests uninstall a monitor mid-run:
+  the monitors are fixed once installed
   ([#1042](https://github.com/kstenerud/KSCrash/issues/1042)). The path stays
   as it is all the same. Shrinking it to a stop that drops the hang was
   rejected: such a stop has to remove the report, delete the sidecar, lower the
