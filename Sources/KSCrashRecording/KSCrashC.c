@@ -548,14 +548,26 @@ bool kscrash_isBuiltInMonitorID(const char *monitorID)
     return isBuiltInMonitorTableID(monitorID);
 }
 
+/** Built-in monitors a platform can be built without: Mach exceptions and signals do not exist
+ *  everywhere. Their ids stay reserved on every platform anyway. An id is a name every report
+ *  carries, and the report writer reads these names as those monitors wherever it runs, so a plugin
+ *  under one of them would get their error type and lose its own section.
+ */
+static const char *const g_platformConditionalBuiltInIDs[] = {
+    KSCrashMonitorID_MachException,
+    KSCrashMonitorID_Signal,
+};
+
 static bool isBuiltInMonitorTableID(const char *monitorID)
 {
+    for (size_t i = 0; i < sizeof(g_platformConditionalBuiltInIDs) / sizeof(g_platformConditionalBuiltInIDs[0]); i++) {
+        if (strncmp(g_platformConditionalBuiltInIDs[i], monitorID, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
+            return true;
+        }
+    }
     for (size_t i = 0; i < g_monitorMappingCount; i++) {
         KSCrashMonitorAPI *api = g_monitorMappings[i].getAPI();
-        if (api == NULL || api->monitorId == NULL) {
-            continue;
-        }
-        const char *id = api->monitorId(api->context);
+        const char *id = api != NULL ? api->monitorId : NULL;
         if (id != NULL && strncmp(id, monitorID, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
             return true;
         }
@@ -628,7 +640,7 @@ static bool setPluginMonitors(KSCrashMonitorAPI *apis, int count, KSCrashInstall
     }
     for (int i = 0; i < count; i++) {
         if (!kscm_addPluginMonitor(&apis[i])) {
-            const char *id = apis[i].monitorId != NULL ? apis[i].monitorId(apis[i].context) : NULL;
+            const char *id = apis[i].monitorId;
             KSLOG_ERROR("The registry refused plugin \"%s\"; failing the install", id != NULL ? id : "<unset>");
             failInstall(failure, KSCrashInstallErrorCouldNotRegisterPlugin, NULL, 0, id);
             return false;

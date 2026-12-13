@@ -45,7 +45,7 @@
 #pragma mark - Globals -
 // ============================================================================
 
-static const char *const kMonitorName = "Termination";
+static const char kMonitorName[] = "Termination";
 
 /** Whether this reason requires stitching an injected report from the Termination monitor. */
 static bool needsStitch(KSTerminationReason reason)
@@ -131,8 +131,6 @@ static void injectReport(const char *lastRunID, const KSCrash_LifecycleData *lif
 #pragma mark - Monitor API -
 // ============================================================================
 
-static const char *monitorId(__unused void *context) { return kMonitorName; }
-
 static void notifyRunContextReady(__unused void *context)
 {
     const KSCrashRunContext *ctx = ksruncontext_previousRunContext();
@@ -145,11 +143,10 @@ static void notifyRunContextReady(__unused void *context)
 
 KSCrashMonitorAPI *kscm_termination_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-        api.monitorId = monitorId;
-        api.notifyRunContextReady = notifyRunContextReady;
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = kMonitorName,
+        .notifyRunContextReady = notifyRunContextReady,
+    };
     return &api;
 }
 

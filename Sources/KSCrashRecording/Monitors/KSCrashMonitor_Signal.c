@@ -116,7 +116,7 @@ static void handleSignal(int sigNum, siginfo_t *signalInfo, void *userContext)
         ksmc_getContextForSignal(userContext, &machineContext);
         kssc_initWithUnwind(&stackCursor, KSSC_MAX_STACK_DEPTH, &machineContext);
 
-        kscm_fillMonitorContext(crashContext, kscm_signal_getAPI());
+        kscm_fillMonitorContext(crashContext, KSCrashMonitorID_Signal);
         crashContext->offendingMachineContext = &machineContext;
         crashContext->registersAreValid = true;
         crashContext->faultAddress = (uintptr_t)signalInfo->si_addr;
@@ -247,10 +247,6 @@ static void restoreHandlers(void)
     restoreHandlersUpTo(fatalSignals, fatalSignalsCount);
 }
 
-static const char *monitorId(__unused void *context) { return "Signal"; }
-
-static KSCrashMonitorFlag monitorFlags(__unused void *context) { return KSCrashMonitorFlagAsyncSafe; }
-
 static bool onInstall(__unused void *context)
 {
     // Running before the handler goes in, so the handler deals with an event from its first
@@ -277,20 +273,17 @@ static void init(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused void *co
     g_state.callbacks = *callbacks;
 }
 
-#endif /* KSCRASH_HAS_SIGNAL */
-
 KSCrashMonitorAPI *kscm_signal_getAPI(void)
 {
-    static KSCrashMonitorAPI api = { 0 };
-    if (kscma_initAPI(&api)) {
-#if KSCRASH_HAS_SIGNAL
-        api.init = init;
-        api.monitorId = monitorId;
-        api.monitorFlags = monitorFlags;
-        api.onInstall = onInstall;
-        api.onUninstall = onUninstall;
-        api.addContextualInfoToEvent = addContextualInfoToEvent;
-#endif
-    }
+    static KSCrashMonitorAPI api = {
+        .monitorId = KSCrashMonitorID_Signal,
+        .flags = KSCrashMonitorFlagAsyncSafe,
+        .init = init,
+        .onInstall = onInstall,
+        .onUninstall = onUninstall,
+        .addContextualInfoToEvent = addContextualInfoToEvent,
+    };
     return &api;
 }
+
+#endif /* KSCRASH_HAS_SIGNAL */

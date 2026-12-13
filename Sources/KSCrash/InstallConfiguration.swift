@@ -221,13 +221,8 @@ extension InstallConfiguration {
         var monitorIDs = Set<String>()
         for plugin in plugins {
             let api = plugin.api.pointee
-            // The one list of callbacks the core invokes without a NULL
-            // check. The registry's registration asserts vanish in release,
-            // so this throw is the release-mode enforcement.
-            guard kscma_hasRequiredCallbacks(plugin.api), let monitorId = api.monitorId else {
-                throw InstallError.invalidConfiguration("a plugin's monitor table is missing a required entry")
-            }
-            guard let idPointer = monitorId(api.context) else {
+            // The id is the one thing a table must have; every callback may be left out.
+            guard let idPointer = api.monitorId else {
                 throw InstallError.invalidConfiguration("a plugin's monitor table has no monitor id")
             }
             let id = String(cString: idPointer)
@@ -246,9 +241,6 @@ extension InstallConfiguration {
             if id.utf8.contains(UInt8(ascii: "/")) || id.utf8.first == UInt8(ascii: ".") {
                 throw InstallError.invalidConfiguration(
                     "plugin monitor ids must be a single path component not starting with a dot: \(id)")
-            }
-            if id == KSCRASH_MONITOR_ID_UNSET {
-                throw InstallError.invalidConfiguration("a plugin's monitor table must set a real monitor id")
             }
             if kscrash_isBuiltInMonitorID(id) {
                 throw InstallError.invalidConfiguration("plugin monitor id is built in or reserved: \(id)")

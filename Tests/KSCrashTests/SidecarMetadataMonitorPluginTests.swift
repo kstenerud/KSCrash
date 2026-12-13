@@ -340,9 +340,9 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
         }.map { $0.takeRetainedValue() as NSDictionary }
     }
 
-    func test_diskMonitor_wiresTheEventHook_andTogglesEnabled() throws {
+    func test_diskMonitor_wiresTheEventHook_andInstalls() throws {
         let plugin = DiskMonitor.plugin()
-        XCTAssertEqual(String(cString: plugin.api.pointee.monitorId(plugin.api.pointee.context)!), "DiscSpace")
+        XCTAssertEqual(String(cString: plugin.api.pointee.monitorId), "DiscSpace")
         // The values land in the System sidecar and SystemStitch delivers
         // them; both are covered by the System monitor tests. The plugin's
         // own surface is enablement and the event-time hook wiring.
@@ -371,9 +371,9 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
             })
     }
 
-    func test_bootMonitor_wiresTheSystemRecording_andTogglesEnabled() throws {
+    func test_bootMonitor_wiresTheSystemRecording_andHasNothingToStart() throws {
         let plugin = BootMonitor.plugin()
-        XCTAssertEqual(String(cString: plugin.api.pointee.monitorId(plugin.api.pointee.context)!), "BootTime")
+        XCTAssertEqual(String(cString: plugin.api.pointee.monitorId), "BootTime")
         // The value lands in the System sidecar via kscm_system_setBootTime
         // and SystemStitch delivers it; both are covered by the System
         // monitor tests. The plugin's own surface is the all-monitors-installed
@@ -386,7 +386,7 @@ final class SidecarMetadataMonitorPluginTests: XCTestCase {
     func test_basePlugin_recordsTheKey_andStitchesIt() throws {
         let plugin = makeBasePlugin()
         // Plugins never count toward the registry's any-monitor-active gate.
-        XCTAssertEqual(plugin.api.pointee.monitorFlags(plugin.api.pointee.context), MonitorFlags.plugin)
+        XCTAssertEqual(plugin.api.pointee.flags, MonitorFlags.plugin)
         enable(plugin)
         XCTAssertEqual(storedValues(monitorID: "TestSidecar")["com.kscrash.test.value"], 42)
 

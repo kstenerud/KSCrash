@@ -142,7 +142,7 @@ public struct MonitorHost<Payload>: Sendable {
         if context.pointee.requirements.shouldExitImmediately != 0 {
             throw EventError.refused
         }
-        kscm_fillMonitorContext(context, bridge.api)
+        kscm_fillMonitorContext(context, bridge.monitorIdC)
         configure(context)
         // Assigned explicitly (nil included) so no stale pointer survives from a previous
         // event in this slot, and after `configure` so a monitor setting `callbackContext`

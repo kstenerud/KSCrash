@@ -34,13 +34,21 @@
 
 #include "KSCrashMonitorAPI.h"
 #include "KSCrashNamespace.h"
+#include "KSSystemCapabilities.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** Access the Monitor API. */
+/** The monitor's id. */
+#define KSCrashMonitorID_MachException "MachException"
+
+#if KSCRASH_HAS_MACH
+/** Access the Monitor API. Not there on a platform without Mach exception handling, where the
+ *  monitor does not exist.
+ */
 KSCrashMonitorAPI *kscm_machexception_getAPI(void);
+#endif
 
 #ifdef __cplusplus
 }

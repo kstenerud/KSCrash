@@ -37,6 +37,9 @@
 extern "C" {
 #endif
 
+/** The monitor's id. */
+#define KSCrashMonitorID_NSException "NSException"
+
 /** Access the Monitor API.
  */
 KSCrashMonitorAPI *kscm_nsexception_getAPI(void);

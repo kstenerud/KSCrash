@@ -55,17 +55,6 @@ static void dummyInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused voi
     dummyExceptionHandlerCallbacks = *callbacks;
 }
 
-static const char *dummyMonitorId(__unused void *context) { return "Dummy Monitor"; }
-
-static KSCrashMonitorFlag dummyMonitorFlags(__unused void *context) { return KSCrashMonitorFlagAsyncSafe; }
-
-static KSCrashMonitorFlag pluginMonitorFlags(__unused void *context) { return KSCrashMonitorFlagPlugin; }
-
-static KSCrashMonitorFlag debuggerUnsafeMonitorFlags(__unused void *context)
-{
-    return KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagDebuggerUnsafe;
-}
-
 static bool dummyOnInstall(__unused void *context)
 {
     g_dummyRunning = true;
@@ -87,8 +76,6 @@ static void secondDummyInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unus
 {
     secondDummyExceptionHandlerCallbacks = *callbacks;
 }
-
-static const char *secondDummyMonitorId(__unused void *context) { return "Second Dummy Monitor"; }
 
 static bool g_secondDummyRunning = false;
 // static const char *const g_secondEventID = "SecondEventID";
@@ -140,10 +127,9 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
     memset(&g_dummyMonitor, 0, sizeof(g_dummyMonitor));
     free((void *)g_copiedEventID);
     g_copiedEventID = NULL;
-    kscma_initAPI(&g_dummyMonitor);
     g_dummyMonitor.init = dummyInit;
-    g_dummyMonitor.monitorId = dummyMonitorId;
-    g_dummyMonitor.monitorFlags = dummyMonitorFlags;
+    g_dummyMonitor.monitorId = "Dummy Monitor";
+    g_dummyMonitor.flags = KSCrashMonitorFlagAsyncSafe;
     g_dummyMonitor.onInstall = dummyOnInstall;
     g_dummyMonitor.onUninstall = dummyOnUninstall;
     g_dummyMonitor.addContextualInfoToEvent = dummyAddContextualInfoToEvent;
@@ -153,9 +139,8 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
     g_exceptionHandled = NO;
     // Second monitor
     memset(&g_secondDummyMonitor, 0, sizeof(g_secondDummyMonitor));
-    kscma_initAPI(&g_secondDummyMonitor);
     g_secondDummyMonitor.init = secondDummyInit;
-    g_secondDummyMonitor.monitorId = secondDummyMonitorId;
+    g_secondDummyMonitor.monitorId = "Second Dummy Monitor";
     g_secondDummyMonitor.onInstall = secondDummyOnInstall;
     g_secondDummyMonitor.onUninstall = secondDummyOnUninstall;
     g_secondDummyRunning = false;
@@ -278,7 +263,7 @@ extern void kscmr_testcode_setMisuseAsserts(bool asserts);
 
 - (void)testTheMonitorsAreInstalledOnce
 {
-    g_dummyMonitor.monitorFlags = debuggerUnsafeMonitorFlags;
+    g_dummyMonitor.flags = KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagDebuggerUnsafe;
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_secondDummyMonitor));
     XCTAssertTrue(kscm_installMonitors());
@@ -344,7 +329,7 @@ static bool neverStarts(__unused void *context) { return false; }
     // the install that asked is about to take every monitor back out.
     g_dummyMonitor.onInstall = neverStarts;
     XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
-    g_secondDummyMonitor.monitorFlags = pluginMonitorFlags;
+    g_secondDummyMonitor.flags = KSCrashMonitorFlagPlugin;
     XCTAssertTrue(kscm_addPluginMonitor(&g_secondDummyMonitor));
 
     XCTAssertFalse(kscm_installMonitors());
@@ -356,13 +341,43 @@ static bool neverStarts(__unused void *context) { return false; }
     XCTAssertEqual(kscm_getMonitor("Dummy Monitor"), NULL);
 }
 
+- (void)testAnEventIsStampedFromTheSystemsCopyOfItsMonitor
+{
+    // The monitor names itself by id, and what lands on the event is what the system holds for
+    // that id: its own copy of the id, and the flags the monitor had when it was added.
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
+    g_dummyMonitor.flags = KSCrashMonitorFlagNone;
+
+    char idTheMonitorPasses[] = "Dummy Monitor";
+    KSCrash_MonitorContext context = { 0 };
+    kscm_fillMonitorContext(&context, idTheMonitorPasses);
+
+    XCTAssertEqual(strcmp(context.monitorId, "Dummy Monitor"), 0);
+    XCTAssertTrue(context.monitorId != idTheMonitorPasses, @"The id on the event is the system's copy.");
+    XCTAssertTrue(context.monitorId == kscm_getMonitor("Dummy Monitor")->monitorId);
+    XCTAssertEqual(context.monitorFlags, KSCrashMonitorFlagAsyncSafe);
+}
+
+- (void)testAnEventFromAnIdTheSystemDoesNotHoldCarriesThatIdAndNoFlags
+{
+    static const char *const unregistered = "Not Registered";
+    KSCrash_MonitorContext context = { 0 };
+    context.monitorFlags = KSCrashMonitorFlagAsyncSafe;
+    kscm_fillMonitorContext(&context, unregistered);
+
+    XCTAssertTrue(context.monitorId == unregistered);
+    XCTAssertEqual(context.monitorFlags, KSCrashMonitorFlagNone);
+
+    kscm_fillMonitorContext(NULL, unregistered);  // Nothing to stamp, and no crash.
+}
+
 - (void)testInstallingOneMonitorAppliesTheDebuggerMask
 {
     // Stated against ksdebug_isBeingTraced() so the test holds with or without a debugger attached.
     const bool expectedUnderMask = !ksdebug_isBeingTraced();
 
     // Flags are read when a monitor is added, so each case registers it afresh.
-    g_dummyMonitor.monitorFlags = debuggerUnsafeMonitorFlags;
+    g_dummyMonitor.flags = KSCrashMonitorFlagAsyncSafe | KSCrashMonitorFlagDebuggerUnsafe;
     kscm_addPluginMonitor(&g_dummyMonitor);
     monitortest_install("Dummy Monitor");
     bool isRunning = g_dummyRunning;
@@ -373,7 +388,7 @@ static bool neverStarts(__unused void *context) { return false; }
     monitortest_remove("Dummy Monitor");
 
     // Control: a monitor without the flag enables either way.
-    g_dummyMonitor.monitorFlags = dummyMonitorFlags;
+    g_dummyMonitor.flags = KSCrashMonitorFlagAsyncSafe;
     kscm_addPluginMonitor(&g_dummyMonitor);
     monitortest_install("Dummy Monitor");
     isRunning = g_dummyRunning;

@@ -36,10 +36,9 @@
     private func monitorWithDuplicateID() -> UnsafeMutablePointer<KSCrashMonitorAPI> {
         let api = UnsafeMutablePointer<KSCrashMonitorAPI>.allocate(capacity: 1)
         api.initialize(to: KSCrashMonitorAPI())
-        // Every callback is a no-op default, so the registry's own required-callbacks check
-        // passes and the duplicate-id assert is the only thing that can kill the child.
-        kscma_initAPI(api)
-        api.pointee.monitorId = { _ in UnsafePointer(duplicateID) }
+        // An id is all a table needs, so the duplicate-id assert is the only thing that can kill
+        // the child.
+        api.pointee.monitorId = UnsafePointer(duplicateID)
         // A context of its own is what makes this a different monitor from another built the
         // same way, rather than the same one added twice.
         api.pointee.context = UnsafeMutableRawPointer(api)

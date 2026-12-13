@@ -1137,13 +1137,13 @@ static KSHangSidecar sidecarOfTheHangStartedOnEnable(void)
 - (void)testMonitorId
 {
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
-    XCTAssertTrue(strcmp(api->monitorId(NULL), "Watchdog") == 0);
+    XCTAssertTrue(strcmp(api->monitorId, "Watchdog") == 0);
 }
 
 - (void)testMonitorFlags
 {
     KSCrashMonitorAPI *api = kscm_watchdog_getAPI();
-    XCTAssertEqual(api->monitorFlags(NULL), KSCrashMonitorFlagNone);
+    XCTAssertEqual(api->flags, KSCrashMonitorFlagNone);
 }
 
 @end

@@ -78,12 +78,12 @@ final class UIMonitorTests: XCTestCase {
 
     func testIdentity() {
         let api = plugin.api
-        XCTAssertEqual(api.pointee.monitorId(api.pointee.context).map { String(cString: $0) }, "UI")
-        XCTAssertEqual(api.pointee.monitorFlags(api.pointee.context), .plugin)
-        XCTAssertTrue(kscma_hasRequiredCallbacks(api))
+        XCTAssertEqual(api.pointee.monitorId.map { String(cString: $0) }, "UI")
+        XCTAssertEqual(api.pointee.flags, .plugin)
+        XCTAssertTrue(kscma_hasUsableId(api))
     }
 
-    func testEnableAndDisable() {
+    func testInstallAndUninstall() {
         XCTAssertFalse(isRunning)
         setRunning(true)
         XCTAssertTrue(isRunning)

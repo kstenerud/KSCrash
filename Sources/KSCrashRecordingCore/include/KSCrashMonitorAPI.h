@@ -38,22 +38,8 @@
 extern "C" {
 #endif
 
-/** The id of a monitor that never set one. Not an identity: several monitors can be
- *  unconfigured at once, so the registry does not treat it as a duplicate.
- */
-#define KSCRASH_MONITOR_ID_UNSET "unset"
-
 /** The longest monitor id the framework compares against, including the NUL. */
 #define KSCRASH_MONITOR_ID_MAX_LENGTH 64
-
-/** Every callback the core invokes without a NULL check, as one list shared by
- * kscma_hasRequiredCallbacks and the registry's registration asserts. Every other
- * callback may be NULL.
- */
-#define KSCRASH_MONITOR_REQUIRED_CALLBACKS(X) \
-    X(init)                                   \
-    X(monitorId)                              \
-    X(monitorFlags)
 
 /** Scope of a sidecar file being stitched into a report. */
 typedef CF_CLOSED_ENUM(int, KSCrashSidecarScope) {
@@ -87,8 +73,11 @@ enum {
 };
 
 /**
- * Monitor API.
- * WARNING: All functions MUST be idempotent!
+ * A monitor, as it describes itself to the system: who it is, and what the system may call.
+ *
+ * The system copies the whole table when the monitor is added and works from its copy from
+ * then on, so nothing a monitor changes in its table afterwards has any effect. Only
+ * `monitorId` is required. A callback left NULL is one the monitor does not have.
  *
  * Every callback receives a `context` pointer as its last parameter.
  * This is the same pointer stored in the `context` field of this struct,
@@ -96,6 +85,15 @@ enum {
  * Built-in C monitors set context to NULL and ignore the parameter.
  */
 typedef struct KSCrashMonitorAPI {
+    /** The monitor's unique id (e.g. "MachException", "Signal"). It is the monitor's identity:
+     *  it routes report sections, sidecar directories and stitching, and every call that names
+     *  a monitor names it by this. Required, and shorter than KSCRASH_MONITOR_ID_MAX_LENGTH.
+     *  The system keeps its own copy, so the string need not outlive the add. */
+    const char *monitorId;
+
+    /** What the monitor declares about itself. */
+    KSCrashMonitorFlag flags;
+
     /** Opaque pointer passed as the last argument to every callback.
      *  Monitors can use this to store instance-specific data (e.g., an
      *  Unmanaged<Self> pointer in Swift). NULL for built-in C monitors. */
@@ -108,18 +106,12 @@ typedef struct KSCrashMonitorAPI {
     int priority;
 
     /**
-     * Initialize the monitor.
-     * The monitor MUST NOT start anything here: this only hands it what it needs for when it is installed.
+     * Hands the monitor what it needs to report events, when it is added.
+     * The monitor MUST NOT start anything here: its work starts in onInstall. May be NULL.
      * @param callbacks The callbacks that the monitor may call when reporting an exception.
      * @param context The monitor's opaque context pointer.
      */
     void (*init)(KSCrash_ExceptionHandlerCallbacks *callbacks, void *context);
-
-    /** Returns the unique identifier for this monitor (e.g., "mach", "signal", "profile"). */
-    const char *(*monitorId)(void *context);
-
-    /** Returns the flags describing this monitor's capabilities and requirements. */
-    KSCrashMonitorFlag (*monitorFlags)(void *context);
 
     /** Starts the monitor's work. The system calls it once, when it installs its monitors.
      *
@@ -244,20 +236,13 @@ typedef enum {
     KSCrashSidecarReadFailure,
 } KSCrashSidecarReadResult;
 
-/**
- * Initialize an API by replacing all callbacks with default no-op implementations.
- * Note: This will only initialize APIs that haven't been initialized yet (where the "init" method is still NULL), which
- * prevents it from overwriting an already setup API.
- * @param api The API to initialize.
- * @return true if api has been initialized (i.e. api->init was NULL before the call), false otherwise.
+/** Whether a table can be added as a monitor: it has an id, and the id is one the system can
+ *  hold whole.
+ * @param api The table to check.
+ * @return true when `monitorId` is set, is not empty, and is shorter than
+ *         KSCRASH_MONITOR_ID_MAX_LENGTH.
  */
-bool kscma_initAPI(KSCrashMonitorAPI *api);
-
-/** Whether every callback the core invokes without a NULL check is set.
- * @param api The API to check.
- * @return true when all required callbacks are non-NULL.
- */
-bool kscma_hasRequiredCallbacks(const KSCrashMonitorAPI *api);
+bool kscma_hasUsableId(const KSCrashMonitorAPI *api);
 
 #ifdef __cplusplus
 }
