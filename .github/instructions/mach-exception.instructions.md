@@ -37,21 +37,14 @@ them. When a decision changes or a new one is made, it is recorded here.
   Once the other handler has taken the monitor down, the ports are left alone:
   they may belong to someone registered since. A body error is not one of
   these failures: its header arrived and a faulting thread waits on the reply,
-  so it is declined like another process's exception. Nor is a message too
-  large for the buffer, which only another process sends: the receive does
-  not set `MACH_RCV_LARGE`, so the kernel destroys it, and the handler keeps
-  waiting.
-- **Only the kernel's exception messages, and ones a handler in this process
-  forwards, are read.** Anything holding a send right to the port can send it
-  anything, and a child process inherits the task's exception ports and can
-  fetch one. The receive asks for the audit trailer, and a message whose
-  sender is neither the kernel (pid 0, its all-zero token) nor this process,
-  or that is not one of the two exception messages, is destroyed unread with
-  `mach_msg_destroy`, which goes by the rights the kernel says it carries.
+  so it is declined like another process's exception.
+- **Only messages from the kernel, or forwarded by a handler in this process,
+  are read.** A child process inherits the task's exception ports and can
+  send the handler anything. The receive asks for the audit trailer, and a
+  message from any other sender is destroyed unread with `mach_msg_destroy`.
   Reading one would let a child have its message reported as this process's
   crash, make the handler give up port names of its choosing, or get the
-  process killed by putting one of its receive rights where the identity
-  token goes (the token lookup on such a port is answered with `SIGKILL`).
+  process killed by naming one of its receive rights as the identity token.
 - **The fault signals are unblocked before the handler replies.** `abort()`
   blocks every signal process-wide before raising `SIGABRT`, and a thread that
   faults meanwhile is handed a signal it cannot take once the exception is

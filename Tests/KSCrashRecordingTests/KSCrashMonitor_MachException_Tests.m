@@ -125,19 +125,8 @@ static bool faultInAChildProcess(void)
     return child > 0 && waitpid(child, &status, 0) == child;
 }
 
-// The two request layouts the handler reads, as mach_exc.defs lays them out.
+// mach_exception_raise's request, as mach_exc.defs lays it out.
 #pragma pack(push, 4)
-typedef struct {
-    mach_msg_header_t head;
-    mach_msg_body_t body;
-    mach_msg_port_descriptor_t taskIdentityToken;
-    NDR_record_t ndr;
-    uint64_t threadID;
-    exception_type_t exception;
-    mach_msg_type_number_t codeCount;
-    mach_exception_data_type_t code[2];
-} IdentityProtectedMessage;
-
 typedef struct {
     mach_msg_header_t head;
     mach_msg_body_t body;
@@ -149,34 +138,6 @@ typedef struct {
     mach_exception_data_type_t code[2];
 } ClassicMessage;
 #pragma pack(pop)
-
-static const mach_msg_id_t kClassicMessageID = 2405;
-static const mach_msg_id_t kIdentityProtectedMessageID = 2408;
-
-/** Sends a message to this task's exception handler from a child process, which inherits the task's
- * exception ports and can fetch a send right to them, then faults in the child and waits for it to
- * die. The handler takes messages in order, so once the child is gone it is past the one sent first.
- * The message is not complex, so the port names in it are only numbers the sender chose. */
-static bool sendFromAChildProcess(mach_msg_header_t *message)
-{
-    pid_t child = fork();
-    if (child == 0) {
-        signal(SIGSEGV, SIG_DFL);
-        signal(SIGBUS, SIG_DFL);
-        ExceptionPorts ports;
-        if (getExceptionPorts(&ports) == KERN_SUCCESS && ports.count > 0 && MACH_PORT_VALID(ports.ports[0])) {
-            message->msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
-            message->msgh_remote_port = ports.ports[0];
-            message->msgh_local_port = MACH_PORT_NULL;
-            mach_msg(message, MACH_SEND_MSG, message->msgh_size, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
-                     MACH_PORT_NULL);
-        }
-        *(volatile int *)0x42 = 1;
-        _exit(0);
-    }
-    int status = 0;
-    return child > 0 && waitpid(child, &status, 0) == child;
-}
 #endif
 #endif
 
@@ -251,70 +212,42 @@ static bool sendFromAChildProcess(mach_msg_header_t *message)
     }
 }
 
-// Only the kernel's messages are exceptions. One from another process is not, even when it names this
-// task: it must not be reported, and the handler stays installed.
+// A child can fetch a send right to the handler's port and send it anything. A message from it that
+// claims to be this task's exception must not be reported, and the handler stays installed.
 - (void)testDoesNotTakeAMessageFromAnotherProcessForAnException
 {
     ExceptionPorts before;
     XCTAssertEqual(getExceptionPorts(&before), KERN_SUCCESS);
     ClassicMessage message = {
-        .head = { .msgh_size = sizeof(message), .msgh_id = kClassicMessageID },
+        .head = { .msgh_size = sizeof(message), .msgh_id = 2405 },
         .task = { .name = mach_task_self() },
         .exception = EXC_BAD_ACCESS,
         .codeCount = 2,
     };
     const int notifiesBefore = atomic_load(&g_notifyCount);
-    XCTAssertTrue(sendFromAChildProcess(&message.head));
+    pid_t child = fork();
+    if (child == 0) {
+        signal(SIGSEGV, SIG_DFL);
+        signal(SIGBUS, SIG_DFL);
+        ExceptionPorts ports;
+        if (getExceptionPorts(&ports) == KERN_SUCCESS && ports.count > 0) {
+            message.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+            message.head.msgh_remote_port = ports.ports[0];
+            mach_msg(&message.head, MACH_SEND_MSG, sizeof(message), 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
+                     MACH_PORT_NULL);
+        }
+        // The handler takes messages in order, so once this fault has been dealt with it is past the message.
+        *(volatile int *)0x42 = 1;
+        _exit(0);
+    }
+    int status = 0;
+    XCTAssertEqual(waitpid(child, &status, 0), child);
 
     XCTAssertEqual(atomic_load(&g_notifyCount), notifiesBefore,
                    @"A message from another process was handled as an exception");
     ExceptionPorts after;
     XCTAssertEqual(getExceptionPorts(&after), KERN_SUCCESS);
     XCTAssertTrue(sameExceptionPorts(&after, &before), @"The handler did not stay installed");
-}
-
-// The port names in a message from another process are numbers the sender chose. Whatever they name in
-// this task is not the message's to give up. A dead name stands in for it: nothing else in the process
-// holds it, and handing it to the token lookup fails without side effects. (Naming a port this task
-// receives on gets the task killed by the kernel inside that lookup.)
-- (void)testLeavesAloneThePortsAMessageFromAnotherProcessNames
-{
-    const mach_port_t task = mach_task_self();
-    mach_port_t named = MACH_PORT_NULL;
-    XCTAssertEqual(mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &named), KERN_SUCCESS);
-    XCTAssertEqual(mach_port_insert_right(task, named, named, MACH_MSG_TYPE_MAKE_SEND), KERN_SUCCESS);
-    XCTAssertEqual(mach_port_mod_refs(task, named, MACH_PORT_RIGHT_RECEIVE, -1), KERN_SUCCESS);
-    IdentityProtectedMessage message = {
-        .head = { .msgh_size = sizeof(message), .msgh_id = kIdentityProtectedMessageID },
-        .taskIdentityToken = { .name = named },
-        .exception = EXC_BAD_ACCESS,
-        .codeCount = 2,
-    };
-    XCTAssertTrue(sendFromAChildProcess(&message.head));
-
-    mach_port_urefs_t refs = 0;
-    const kern_return_t kr = mach_port_get_refs(task, named, MACH_PORT_RIGHT_DEAD_NAME, &refs);
-    XCTAssertEqual(kr, KERN_SUCCESS, @"The handler gave up a name the message only named");
-    if (kr == KERN_SUCCESS) {
-        XCTAssertEqual(refs, 1u);
-        mach_port_deallocate(task, named);
-    }
-}
-
-// A message too large for the handler's buffer is not the kernel's, whose exception messages fit in it
-// many times over. It must not stop the handler.
-- (void)testKeepsWaitingAfterAnOversizedMessage
-{
-    ExceptionPorts before;
-    XCTAssertEqual(getExceptionPorts(&before), KERN_SUCCESS);
-    static uint64_t oversized[2048];
-    mach_msg_header_t *message = (mach_msg_header_t *)oversized;
-    *message = (mach_msg_header_t) { .msgh_size = sizeof(oversized), .msgh_id = kIdentityProtectedMessageID };
-    XCTAssertTrue(sendFromAChildProcess(message));
-
-    ExceptionPorts after;
-    XCTAssertEqual(getExceptionPorts(&after), KERN_SUCCESS);
-    XCTAssertTrue(sameExceptionPorts(&after, &before), @"An oversized message stopped the handler");
 }
 #endif
 

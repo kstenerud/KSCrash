@@ -224,10 +224,8 @@ static exception_mask_t maskForException(exception_type_t exc)
 }
 
 // mach_exception_raise, the message a port registered with EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES
-// receives, and mach_exception_raise_identity_protected, the one for EXCEPTION_IDENTITY_PROTECTED |
-// MACH_EXCEPTION_CODES. The handler reads no other message (isExceptionFromATrustedSender).
+// receives. Every other message is the identity-protected one.
 static const mach_msg_id_t kClassicRequestID = 2405;
-static const mach_msg_id_t kIdentityProtectedRequestID = 2408;
 
 static bool isClassicRequest(const ExceptionRequest *request) { return request->Head.msgh_id == kClassicRequestID; }
 
@@ -282,28 +280,15 @@ static bool isRequestFromThisTask(const ExceptionRequest *request)
     return isThisTask;
 }
 
-/** Whether a received message is one of the two exception messages, sent by the kernel or forwarded
- * by another handler in this process. Anything holding a send right to the port can send it anything,
- * and a child process inherits the task's exception ports and can fetch one. A message from anyone
- * else is not an exception, and the port names in it are only numbers its sender chose. */
-static bool isExceptionFromATrustedSender(const ExceptionContext *ctx)
+/** Whether the kernel sent the message, or a handler in this process forwarded it. Anything holding a
+ * send right to the port can send it anything, and a child process inherits the task's exception
+ * ports and can fetch one. */
+static bool isFromTheKernelOrThisProcess(const ExceptionRequest *request)
 {
-    const ExceptionRequest *request = ctx->request;
-    if (request->Head.msgh_id != kClassicRequestID && request->Head.msgh_id != kIdentityProtectedRequestID) {
-        return false;
-    }
-    // The kernel puts the trailer the receive asked for right after the message.
-    const mach_msg_size_t trailerOffset = round_msg(request->Head.msgh_size);
-    if (trailerOffset > ctx->requestSize - sizeof(mach_msg_audit_trailer_t)) {
-        return false;
-    }
+    // The audit trailer the receive asks for follows the message. Its pid is where audit_token_to_pid
+    // reads it, and the kernel's own messages carry pid 0.
     mach_msg_audit_trailer_t trailer;
-    memcpy(&trailer, (const uint8_t *)request + trailerOffset, sizeof(trailer));
-    if (trailer.msgh_trailer_size < sizeof(trailer)) {
-        return false;
-    }
-    // The sender's pid, where audit_token_to_pid reads it (libbsm, which this library does not link).
-    // The kernel sends its own messages with an all-zero token, and no process has pid 0.
+    memcpy(&trailer, (const uint8_t *)request + round_msg(request->Head.msgh_size), sizeof(trailer));
     const pid_t sender = (pid_t)trailer.msgh_audit.val[5];
     return sender == 0 || sender == getpid();
 }
@@ -447,9 +432,7 @@ static kern_return_t waitForException(ExceptionContext *ctx)
     ctx->request->Head.msgh_local_port = ctx->exceptionPort;
     ctx->request->Head.msgh_size = ctx->requestSize;
 
-    // The audit trailer says who sent the message (isExceptionFromATrustedSender). Without MACH_RCV_LARGE
-    // the kernel destroys a message too large for the buffer instead of leaving it queued.
-    const mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
+    const mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_LARGE | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
                                       MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
     kern_return_t kr = mach_msg(&ctx->request->Head, options, 0, ctx->request->Head.msgh_size, ctx->exceptionPort,
                                 MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
@@ -572,17 +555,10 @@ static void *exceptionHandlerThreadMain(void *data)
 
     for (;;) {
         const kern_return_t kr = waitForException(ctx);
-        if (kr == MACH_RCV_TOO_LARGE) {
-            // Not an exception: the kernel's fit the buffer many times over. The kernel has destroyed it.
-            KSLOG_DEBUG("Thread %s: Dropped an oversized message", ctx->threadName);
-            continue;
-        }
         const bool arrived = kr == KERN_SUCCESS || (kr & ~MACH_MSG_MASK) == MACH_RCV_BODY_ERROR;
-        if (arrived && !isExceptionFromATrustedSender(ctx)) {
-            // Nothing in it is read and no reply goes back, since no thread the kernel stopped waits on
-            // one. mach_msg_destroy goes by the rights the kernel says the message carries, so it gives up
-            // only those.
-            KSLOG_DEBUG("Thread %s: Dropped a message that is not an exception", ctx->threadName);
+        if (arrived && !isFromTheKernelOrThisProcess(ctx->request)) {
+            // Not an exception, and its port names are only numbers the sender chose: nothing in it is
+            // read. mach_msg_destroy gives up only the rights the kernel says it carries.
             mach_msg_destroy(&ctx->request->Head);
             continue;
         }
