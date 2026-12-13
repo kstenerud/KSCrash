@@ -33,6 +33,7 @@
 #import "KSCrashMonitor.h"
 #import "KSCrashMonitorHelper.h"
 #import "KSDebug.h"
+#import "MonitorTestControl.h"
 
 @interface KSCrashMonitor_Tests : XCTestCase
 @end
@@ -57,6 +58,8 @@ static void dummyInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused voi
 static const char *dummyMonitorId(__unused void *context) { return "Dummy Monitor"; }
 
 static KSCrashMonitorFlag dummyMonitorFlags(__unused void *context) { return KSCrashMonitorFlagAsyncSafe; }
+
+static KSCrashMonitorFlag pluginMonitorFlags(__unused void *context) { return KSCrashMonitorFlagPlugin; }
 
 static KSCrashMonitorFlag debuggerUnsafeMonitorFlags(__unused void *context)
 {
@@ -120,6 +123,7 @@ extern void kscm_testcode_restoreState(struct KSCrashMonitorSavedState *saved);
 static struct KSCrashMonitorSavedState *g_savedMonitorState;
 extern bool kscm_testcode_isHandlingFatalException(void);
 extern void kscm_testcode_clearHandlingFatalException(void);
+extern void kscmr_testcode_setMisuseAsserts(bool asserts);
 
 - (void)setUp
 {
@@ -223,7 +227,7 @@ extern void kscm_testcode_clearHandlingFatalException(void);
     kscm_addBuiltInMonitor(&g_dummyMonitor);
     kscm_enableMonitors();
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled before disabling.");
-    kscm_disableAllMonitors();  // Disable all monitors
+    monitortest_disableAll();  // Disable all monitors
     XCTAssertFalse(g_dummyMonitor.isEnabled(NULL), @"The monitor should be disabled after calling disable all.");
 }
 
@@ -242,9 +246,106 @@ extern void kscm_testcode_clearHandlingFatalException(void);
     XCTAssertTrue(g_dummyMonitor.isEnabled(NULL), @"The monitor should be enabled after adding.");
 
     // Remove the dummy monitor
-    kscm_removeMonitor("Dummy Monitor");
-    kscm_enableMonitors();
+    monitortest_remove("Dummy Monitor");
     XCTAssertFalse(g_dummyMonitor.isEnabled(NULL), @"The monitor should be disabled after removal.");
+    XCTAssertEqual(kscm_getMonitor("Dummy Monitor"), NULL);
+}
+
+#pragma mark - The monitors are fixed once enabled
+
+- (void)testNoMonitorIsAddedOnceTheMonitorsAreEnabled
+{
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
+    XCTAssertTrue(kscm_enableMonitors());
+
+    // The refusal asserts in debug builds; the seam turns that off for this test.
+    kscmr_testcode_setMisuseAsserts(false);
+    XCTAssertFalse(kscm_addPluginMonitor(&g_secondDummyMonitor));
+    XCTAssertFalse(kscm_addBuiltInMonitor(&g_secondDummyMonitor));
+    kscmr_testcode_setMisuseAsserts(true);
+
+    XCTAssertEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
+    XCTAssertFalse(g_secondDummyEnabledState);
+}
+
+- (void)testTheEnablePassRunsOnce
+{
+    g_dummyMonitor.monitorFlags = debuggerUnsafeMonitorFlags;
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_secondDummyMonitor));
+    XCTAssertTrue(kscm_enableMonitors());
+    // Stopped behind the system's back, so a second pass would have something to start.
+    g_secondDummyEnabledState = false;
+
+    kscmr_testcode_setMisuseAsserts(false);
+    XCTAssertFalse(kscm_enableMonitors(), @"a second pass is refused");
+    kscmr_testcode_setMisuseAsserts(true);
+
+    XCTAssertFalse(g_secondDummyEnabledState, @"the refused pass started nothing");
+}
+
+- (void)testATestCanStillAddOnceTheMonitorsAreEnabled
+{
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
+    XCTAssertTrue(kscm_enableMonitors());
+
+    XCTAssertTrue(monitortest_addPlugin(&g_secondDummyMonitor));
+    XCTAssertNotEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
+
+    // The seam is the one way in: the monitors are as fixed after it as before.
+    monitortest_remove("Second Dummy Monitor");
+    kscmr_testcode_setMisuseAsserts(false);
+    XCTAssertFalse(kscm_addPluginMonitor(&g_secondDummyMonitor));
+    kscmr_testcode_setMisuseAsserts(true);
+}
+
+- (void)testAFailedInstallTakesBackEveryMonitorItAdded
+{
+    // Nothing is enabled yet, which is where an install fails.
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
+    XCTAssertTrue(kscm_addPluginMonitor(&g_secondDummyMonitor));
+
+    kscm_removeAllMonitors();
+
+    XCTAssertEqual(kscm_getMonitor("Dummy Monitor"), NULL);
+    XCTAssertEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
+}
+
+- (void)testRunningMonitorsAreNotRemoved
+{
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
+    XCTAssertTrue(kscm_addPluginMonitor(&g_secondDummyMonitor));
+    XCTAssertTrue(kscm_enableMonitors());
+
+    kscmr_testcode_setMisuseAsserts(false);
+    kscm_removeAllMonitors();
+    kscmr_testcode_setMisuseAsserts(true);
+
+    XCTAssertNotEqual(kscm_getMonitor("Dummy Monitor"), NULL);
+    XCTAssertNotEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
+    XCTAssertTrue(g_dummyMonitor.isEnabled(NULL));
+    XCTAssertTrue(kscm_isMonitorEnabled("Second Dummy Monitor"));
+}
+
+static void neverStarts(__unused bool isEnabled, __unused void *context) {}
+
+- (void)testAPassThatStartsNoMonitorThatCountsLeavesNothingRunning
+{
+    // A built-in that cannot start, and a plugin that can. A plugin does not count toward the
+    // pass's result, so the pass fails, and a failed pass must not leave the plugin running:
+    // the install that asked is about to take every monitor back out.
+    g_dummyMonitor.setEnabled = neverStarts;
+    XCTAssertTrue(kscm_addBuiltInMonitor(&g_dummyMonitor));
+    g_secondDummyMonitor.monitorFlags = pluginMonitorFlags;
+    XCTAssertTrue(kscm_addPluginMonitor(&g_secondDummyMonitor));
+
+    XCTAssertFalse(kscm_enableMonitors());
+
+    XCTAssertFalse(g_secondDummyEnabledState, @"the plugin was stopped again");
+    XCTAssertFalse(kscm_isMonitorEnabled("Second Dummy Monitor"));
+    kscm_removeAllMonitors();
+    XCTAssertEqual(kscm_getMonitor("Second Dummy Monitor"), NULL);
+    XCTAssertEqual(kscm_getMonitor("Dummy Monitor"), NULL);
 }
 
 - (void)testSetMonitorEnabledAppliesTheDebuggerMask
@@ -255,21 +356,21 @@ extern void kscm_testcode_clearHandlingFatalException(void);
     // Flags are read when a monitor is added, so each case registers it afresh.
     g_dummyMonitor.monitorFlags = debuggerUnsafeMonitorFlags;
     kscm_addPluginMonitor(&g_dummyMonitor);
-    kscm_setMonitorEnabled("Dummy Monitor", true);
+    monitortest_setEnabled("Dummy Monitor", true);
     bool isEnabled = g_dummyEnabledState;
     XCTAssertEqual(isEnabled, expectedUnderMask, @"A debugger-unsafe monitor stays disabled under a debugger");
-    kscm_setMonitorEnabled("Dummy Monitor", false);
+    monitortest_setEnabled("Dummy Monitor", false);
     isEnabled = g_dummyEnabledState;
     XCTAssertFalse(isEnabled);
-    kscm_removeMonitor("Dummy Monitor");
+    monitortest_remove("Dummy Monitor");
 
     // Control: a monitor without the flag enables either way.
     g_dummyMonitor.monitorFlags = dummyMonitorFlags;
     kscm_addPluginMonitor(&g_dummyMonitor);
-    kscm_setMonitorEnabled("Dummy Monitor", true);
+    monitortest_setEnabled("Dummy Monitor", true);
     isEnabled = g_dummyEnabledState;
     XCTAssertTrue(isEnabled);
-    kscm_removeMonitor("Dummy Monitor");
+    monitortest_remove("Dummy Monitor");
 }
 
 #pragma mark - Monitor Exception Handling Tests

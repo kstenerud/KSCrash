@@ -47,8 +47,12 @@ extern "C" {
  *
  * Adding claims a free entry, fills it in, and only then publishes it as live, so a reader sees
  * a whole entry or none. Monitors are added and removed from one thread, one change at a time;
- * a change that overlaps another is refused. Removing is a test seam (the install fixes the
- * monitors for the run): an entry it frees can be reused while a reader is still looking at it.
+ * a change that overlaps another is refused.
+ *
+ * The monitors are fixed for the run once they are enabled: the enable pass runs once, and
+ * after it starts nothing is added. So in an app an entry is written once and never changes.
+ * Removing one monitor and setting one monitor's state are for tests: an entry a removal
+ * frees can be reused while a reader is still looking at it.
  *
  * There are 100 entries because there will never be that many monitors in existence. No
  * allocations are made.
@@ -88,6 +92,9 @@ typedef struct {
     KSCrashMonitorEntry entries[KSCRASH_MONITOR_API_COUNT];
     /** Set while an add or a removal is under way. */
     _Atomic(bool) isChanging;
+    /** Set when the enable pass starts. Nothing is added after that, and the pass does not
+     *  run again. */
+    _Atomic(bool) isFixed;
 } KSCrashMonitorAPIList;
 
 /** Copy every registered monitor that implements createStitchedReport into `buffer`, by value
@@ -106,7 +113,14 @@ size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashS
  * considered unsafe in a debugging environment or require specific safety
  * measures for asynchronous operations may not be activated.
  *
- * @return bool True if at least one monitor was successfully enabled, false if no monitors were enabled.
+ * This fixes the monitors for the run: it runs once, and from its start no monitor is added.
+ * A second call is refused, and asserts in debug.
+ *
+ * A plugin does not count toward the result. When the list holds monitors that count and none
+ * of them started, the pass stops whatever it did start, so it leaves nothing running.
+ *
+ * @return bool True if at least one monitor that counts was enabled. False if none was, or the
+ *         call was refused.
  */
 bool kscmr_enableMonitors(KSCrashMonitorAPIList *monitorList);
 
@@ -160,6 +174,8 @@ void kscmr_disableAsyncSafeMonitors(KSCrashMonitorAPIList *monitorList);
  *
  * The id is the monitor's identity, and every other call names the monitor by it. A monitor
  * without an id, or with one already registered, is not added. Being added does not enable it.
+ * Once the enable pass has started the monitors are fixed, and an add is refused and asserts
+ * in debug.
  */
 bool kscmr_addPluginMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMonitorAPI *api);
 
@@ -180,6 +196,16 @@ bool kscmr_addBuiltInMonitor(KSCrashMonitorAPIList *monitorList, const KSCrashMo
  * @param monitorId The monitor's id.
  */
 void kscmr_removeMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId);
+
+/**
+ * Removes every monitor, for an install that failed to take back what it registered.
+ *
+ * Refused, with an assert in debug, while any monitor is enabled: an install that failed has
+ * none, and monitors that are running stay for the run.
+ *
+ * @param monitorList The list to empty.
+ */
+void kscmr_removeAllMonitors(KSCrashMonitorAPIList *monitorList);
 
 /**
  * Iterates through all enabled monitors and calls their `addContextualInfoToEvent` callback.

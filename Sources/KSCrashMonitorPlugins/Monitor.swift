@@ -140,8 +140,8 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
         // The registry's copy of the table carries this bridge as its context, so releasing the
         // bridge while still registered leaves the next event calling into freed memory,
         // possibly in a crash handler. Asking the registry is the real question; `isInstalled`
-        // stays true after a correct `kscm_removeMonitor`, which only calls setEnabled(false)
-        // on the way out.
+        // stays true after a correct removal, which only calls setEnabled(false) on the way
+        // out.
         assert(
             kscm_getMonitor(monitorIdC)?.pointee.context != api.pointee.context,
             "a monitor bridge was released while still registered; bridges must outlive their registration")
