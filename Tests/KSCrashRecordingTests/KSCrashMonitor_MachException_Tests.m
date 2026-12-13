@@ -137,9 +137,16 @@ static bool faultInAChildProcess(void)
 + (void)setUp
 {
     [super setUp];
-    // Installing would replace a debugger's exception ports, and a monitor another suite installed is
+    // Installing would replace a debugger's exception ports, and a monitor another suite has enabled is
     // not this suite's to take down.
     if (ksdebug_isBeingTraced() || kscm_machexception_getAPI()->isEnabled(NULL)) {
+        return;
+    }
+    // Disabling the monitor leaves its handlers installed with the ports registered to them, so a suite
+    // that installed KSCrash and then disabled every monitor leaves them behind, and the install below
+    // would find the monitor installed and do nothing. Taking them down first puts the runner's own
+    // ports back, which are the ones the tests expect to see again.
+    if (!kscm_machexception_testcode_uninstall()) {
         return;
     }
     installMonitor();
@@ -160,7 +167,8 @@ static bool faultInAChildProcess(void)
     [super setUp];
     if (!g_installed) {
         XCTSkip(@"The Mach monitor is not this suite's to install: under a debugger it would replace the "
-                @"debugger's exception ports, and here another suite has it installed");
+                @"debugger's exception ports, or another suite has it enabled, or the handlers an earlier "
+                @"install left behind did not come down");
     }
 }
 
