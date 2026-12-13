@@ -33,7 +33,9 @@ them. When a decision changes or a new one is made, it is recorded here.
   declined. The handler puts the original ports back and destroys its port,
   which fails any message still queued on it and sends that fault on to the
   signal handler. Returning without that would leave the task's ports naming
-  a port no thread reads, and the next fault would wait on it forever. A body
+  a port no thread reads, and the next fault would wait on it forever. Once
+  the other handler has taken the monitor down, the ports are left alone: they
+  may belong to someone registered since. A body
   error is not one of these failures: its header arrived and a faulting thread
   waits on the reply, so it is declined like another process's exception.
 - **The fault signals are unblocked before the handler replies.** `abort()`

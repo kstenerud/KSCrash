@@ -85,6 +85,7 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <unistd.h>
 
 // ============================================================================
 #pragma mark - Constants -
@@ -380,7 +381,8 @@ static void deallocExceptionHandler(ExceptionContext *ctx)
     KSLOG_DEBUG("Thread %s: Deallocating exception handler", ctx->threadName);
 
     mach_port_t exceptionPort = ctx->exceptionPort;
-    thread_t machThread = ctx->machThread;
+    // Compared by pthread, not by machThread: the installer stores machThread after pthread_create
+    // returns, and nothing orders that store before this thread's read.
     pthread_t posixThread = ctx->posixThread;
     memset(ctx, 0, sizeof(*ctx));
 
@@ -400,7 +402,7 @@ static void deallocExceptionHandler(ExceptionContext *ctx)
             MACH_ERROR(kr, "mach_port_deallocate");
         }
     }
-    if (posixThread != 0 && machThread != ksthread_self()) {
+    if (posixThread != 0 && !pthread_equal(posixThread, pthread_self())) {
         pthread_cancel(posixThread);
     }
 }
@@ -547,9 +549,14 @@ static void *exceptionHandlerThreadMain(void *data)
             // forever. So the original ports go back, and destroying this port fails any message still
             // queued on it, which sends that fault on to the signal handler.
             KSLOG_DEBUG("Thread %s: Receive failed, stopping the handler", ctx->threadName);
-            g_state.installedState = KSCM_Uninstalled;
-            restoreOriginalExceptionPorts();
+            // Once the other handler has taken the monitor down, the ports may already belong to
+            // someone registered since, so only a monitor still installed puts the originals back.
+            if (g_state.installedState == KSCM_Installed) {
+                restoreOriginalExceptionPorts();
+            }
             deallocExceptionHandler(ctx);
+            // Stored last: a thread that sees it can take that this one is done with its context.
+            g_state.installedState = KSCM_Uninstalled;
             return NULL;
         }
         // Another process's exception, or a body error: the header arrived but a port right in the
@@ -729,4 +736,43 @@ KSCrashMonitorAPI *kscm_machexception_getAPI(void)
 #endif
     }
     return &api;
+}
+
+/** Takes the monitor down completely, so that the next setEnabled(true) installs it afresh. Each
+ * handler's port is destroyed, which ends its thread the way any failed receive does: the thread
+ * puts the original ports back and frees its context. Call it with no exception being handled.
+ *
+ * @return false if a handler thread did not finish within five seconds.
+ */
+__attribute__((unused))  // For tests. Declared as extern in the test case.
+bool kscm_machexception_testcode_uninstall(void)
+{
+#if KSCRASH_HAS_MACH
+    // The primary first: its port is the one registered, and its thread puts the original ports back.
+    static const int handlers[] = { kContextIdxPrimary, kContextIdxSecondary };
+    for (size_t i = 0; i < sizeof(handlers) / sizeof(handlers[0]); i++) {
+        const mach_port_t port = g_state.contexts[handlers[i]].exceptionPort;
+        if (!MACH_PORT_VALID(port)) {
+            continue;
+        }
+        // The thread reads the state when its receive fails and stores Uninstalled once it is done
+        // with its context. Setting it back to Installed before each one is ended orders this
+        // thread's earlier writes before that thread, and seeing its store orders the next install
+        // after it.
+        g_state.installedState = KSCM_Installed;
+        mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
+        bool ended = false;
+        for (int attempt = 0; attempt < 500 && !(ended = g_state.installedState == KSCM_Uninstalled); attempt++) {
+            usleep(10000);
+        }
+        if (!ended) {
+            return false;
+        }
+    }
+    g_state.isEnabled = false;
+    g_state.installedState = KSCM_NotInstalled;
+    return true;
+#else
+    return true;
+#endif
 }

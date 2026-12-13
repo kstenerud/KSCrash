@@ -64,10 +64,25 @@ static bool isTranslated(void)
     return sysctlbyname("sysctl.proc_translated", &translated, &size, NULL, 0) == 0 && translated == 1;
 }
 
-// The monitor installs once per process and stays installed; the suite installs it once and hands
-// the runner's own ports back when it is done.
-static bool g_installAttempted;
-static bool g_portsInstalled;
+static bool sameExceptionPorts(const ExceptionPorts *a, const ExceptionPorts *b)
+{
+    if (a->count != b->count) {
+        return false;
+    }
+    for (mach_msg_type_number_t i = 0; i < a->count; i++) {
+        if (a->masks[i] != b->masks[i] || a->ports[i] != b->ports[i] || a->behaviors[i] != b->behaviors[i] ||
+            a->flavors[i] != b->flavors[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+extern bool kscm_machexception_testcode_uninstall(void);
+
+// The suite installs the monitor once and takes it down again when it is done, so a later suite finds
+// it not installed. A test that takes it down itself installs it again.
+static bool g_installed;
 static ExceptionPorts g_runnerPorts;
 
 // Every exception the handler takes on is counted and then dropped (shouldExitImmediately), so a
@@ -84,6 +99,32 @@ static KSCrash_MonitorContext *countingNotify(__unused thread_t offendingThread,
     g_context.requirements.shouldExitImmediately = true;
     return &g_context;
 }
+
+static void installMonitor(void)
+{
+    getExceptionPorts(&g_runnerPorts);
+    static KSCrash_ExceptionHandlerCallbacks callbacks = { .notify = countingNotify };
+    KSCrashMonitorAPI *api = kscm_machexception_getAPI();
+    api->init(&callbacks, NULL);
+    api->setEnabled(true, NULL);
+}
+
+#if !TARGET_OS_TV && !TARGET_OS_WATCH
+/** Faults in a child process, which inherits this task's exception ports, and waits for it to die. */
+static bool faultInAChildProcess(void)
+{
+    pid_t child = fork();
+    if (child == 0) {
+        // Default actions, so a sanitizer's handler in the child does not report the fault the test means.
+        signal(SIGSEGV, SIG_DFL);
+        signal(SIGBUS, SIG_DFL);
+        *(volatile int *)0x42 = 1;
+        _exit(0);
+    }
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child;
+}
+#endif
 #endif
 
 @interface KSCrashMonitor_MachException_Tests : XCTestCase
@@ -96,32 +137,20 @@ static KSCrash_MonitorContext *countingNotify(__unused thread_t offendingThread,
 + (void)setUp
 {
     [super setUp];
-    // Installing would replace a debugger's exception ports.
-    if (g_installAttempted || ksdebug_isBeingTraced()) {
+    // Installing would replace a debugger's exception ports, and a monitor another suite installed is
+    // not this suite's to take down.
+    if (ksdebug_isBeingTraced() || kscm_machexception_getAPI()->isEnabled(NULL)) {
         return;
     }
-    g_installAttempted = true;
-    getExceptionPorts(&g_runnerPorts);
-    static KSCrash_ExceptionHandlerCallbacks callbacks = { .notify = countingNotify };
-    KSCrashMonitorAPI *api = kscm_machexception_getAPI();
-    api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
-    g_portsInstalled = true;
+    installMonitor();
+    g_installed = true;
 }
 
 + (void)tearDown
 {
-    if (g_portsInstalled) {
-        kscm_machexception_getAPI()->setEnabled(false, NULL);
-        // Disabling the monitor leaves its ports in place, so hand the runner's back. Clearing a
-        // port is not a violation under the restrictions: only a valid port is checked.
-        task_set_exception_ports(mach_task_self(), kMonitoredExceptions, MACH_PORT_NULL, EXCEPTION_DEFAULT,
-                                 THREAD_STATE_NONE);
-        for (mach_msg_type_number_t i = 0; i < g_runnerPorts.count; i++) {
-            task_set_exception_ports(mach_task_self(), g_runnerPorts.masks[i], g_runnerPorts.ports[i],
-                                     g_runnerPorts.behaviors[i], g_runnerPorts.flavors[i]);
-        }
-        g_portsInstalled = false;
+    if (g_installed) {
+        kscm_machexception_testcode_uninstall();
+        g_installed = false;
     }
     [super tearDown];
 }
@@ -129,8 +158,9 @@ static KSCrash_MonitorContext *countingNotify(__unused thread_t offendingThread,
 - (void)setUp
 {
     [super setUp];
-    if (!g_portsInstalled) {
-        XCTSkip(@"The Mach monitor installs once per process (and not under a debugger); it already ran here");
+    if (!g_installed) {
+        XCTSkip(@"The Mach monitor is not this suite's to install: under a debugger it would replace the "
+                @"debugger's exception ports, and here another suite has it installed");
     }
 }
 
@@ -158,17 +188,7 @@ static KSCrash_MonitorContext *countingNotify(__unused thread_t offendingThread,
 - (void)testDeclinesExceptionsFromAChildProcess
 {
     const int notifiesBefore = atomic_load(&g_notifyCount);
-    pid_t child = fork();
-    if (child == 0) {
-        // Default actions, so a sanitizer's handler in the child does not report the fault the test means.
-        signal(SIGSEGV, SIG_DFL);
-        signal(SIGBUS, SIG_DFL);
-        *(volatile int *)0x42 = 1;
-        _exit(0);
-    }
-    XCTAssertGreaterThan(child, 0);
-    int status = 0;
-    XCTAssertEqual(waitpid(child, &status, 0), child);
+    XCTAssertTrue(faultInAChildProcess());
 
     XCTAssertEqual(atomic_load(&g_notifyCount), notifiesBefore, @"The child's exception was handled as ours");
     ExceptionPorts after;
@@ -178,6 +198,27 @@ static KSCrash_MonitorContext *countingNotify(__unused thread_t offendingThread,
     }
 }
 #endif
+
+// A receive that delivers no message leaves the buffer holding the last request, here a child's that
+// was already declined. The handler must not take it for an exception: it gives the original ports
+// back and ends. Destroying the handlers' ports is one such failure, and the monitor installs again
+// afterwards.
+- (void)testFailedReceiveIsNotHandledAsAnException
+{
+#if !TARGET_OS_TV && !TARGET_OS_WATCH
+    XCTAssertTrue(faultInAChildProcess());
+#endif
+    const int notifiesBefore = atomic_load(&g_notifyCount);
+    XCTAssertTrue(kscm_machexception_testcode_uninstall(), @"A handler thread did not end");
+
+    XCTAssertEqual(atomic_load(&g_notifyCount), notifiesBefore, @"A failed receive was handled as an exception");
+    ExceptionPorts after;
+    XCTAssertEqual(getExceptionPorts(&after), KERN_SUCCESS);
+    XCTAssertTrue(sameExceptionPorts(&after, &g_runnerPorts), @"The original exception ports did not come back");
+
+    installMonitor();
+    XCTAssertTrue(kscm_machexception_getAPI()->isEnabled(NULL), @"The monitor did not install again");
+}
 
 #endif
 
