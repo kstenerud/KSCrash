@@ -45,6 +45,13 @@ them. When a decision changes or a new one is made, it is recorded here.
   Reading one would let a child have its message reported as this process's
   crash, make the handler give up port names of its choosing, or get the
   process killed by naming one of its receive rights as the identity token.
+- **A message's id and layout go unchecked, and an oversized message stops
+  the handler.** Past the sender check, a message comes from the kernel, which
+  sends only the format the port is registered for, or from this process,
+  whose code could already do anything to it. A message too large for the
+  buffer can only come from a hostile child process on macOS, and the worst it
+  does is stop the Mach handler for the rest of the run, with the signal
+  monitor still reporting crashes. Neither is worth the code.
 - **The fault signals are unblocked before the handler replies.** `abort()`
   blocks every signal process-wide before raising `SIGABRT`, and a thread that
   faults meanwhile is handed a signal it cannot take once the exception is
