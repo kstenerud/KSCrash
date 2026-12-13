@@ -107,6 +107,8 @@ static _Atomic(size_t) g_cxa_originals_count = 0;
 // This ensures the decorator never returns (which would be undefined behavior).
 static _Atomic(uintptr_t) g_fallback_cxa_throw = 0;
 
+static atomic_bool g_loggedRebindFailure = false;
+
 // Cached page size to avoid repeated sysconf() syscalls
 static uintptr_t g_page_size = 0;
 static uintptr_t g_page_mask = 0;
@@ -225,7 +227,7 @@ static bool writeProtectedBinding(void **binding, void *value)
     size_t protectSize = (uintptr_t)binding - pageStart + sizeof(void *);
 
     if (mprotect((void *)pageStart, protectSize, PROT_READ | PROT_WRITE) != 0) {
-        KSLOG_ERROR("mprotect failed for binding at %p: %s", (void *)binding, strerror(errno));
+        // The caller logs, with errno as mprotect left it.
         return false;
     }
 
@@ -400,7 +402,12 @@ static bool perform_rebinding_with_section(const section_t *dataSection, intptr_
                     // Under Enhanced Security's dyld-ro every write here fails: __DATA_CONST cannot be
                     // made writable by any means, so the hook is unavailable there by design.
                     atomic_store_explicit(&g_cxa_originals[index].function, 0, memory_order_release);
-                    KSLOG_ERROR("Failed to rebind __cxa_throw at %p", (void *)&indirect_symbol_bindings[i]);
+                    // Where one write fails they all do, for every image on every launch, so this is
+                    // logged once per process.
+                    if (!atomic_exchange_explicit(&g_loggedRebindFailure, true, memory_order_relaxed)) {
+                        KSLOG_WARN("Could not rebind __cxa_throw at %p: %s. Further failures are not logged.",
+                                   (void *)binding, strerror(errno));
+                    }
                     return false;
                 }
             }
@@ -592,7 +599,7 @@ void ksct_swapReset(void)
             KSLOG_TRACE("Restoring binding at %p to %p", (void *)pair->binding, original);
             bool success = writeProtectedBinding(pair->binding, original);
             if (!success) {
-                KSLOG_ERROR("Failed to restore binding at %p", (void *)pair->binding);
+                KSLOG_ERROR("Failed to restore binding at %p: %s", (void *)pair->binding, strerror(errno));
             }
             assert(success);
         }
