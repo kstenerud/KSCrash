@@ -4,16 +4,14 @@ A Swifty way to write plugin monitors, so a monitor is a small protocol conforma
 hand-rolled `KSCrashMonitorAPI` table with `@convention(c)` closures, `Unmanaged` context
 recovery, strdup'd ids, and manual payload boxing.
 
-**Scope boundary**: plugin monitors only, running in a healthy process (MetricKit, Profiler,
-Corpse). Crash-time monitors (Signal, MachException) can never be Swift protocol dispatch; they
-stay C. The layer sits on today's C `KSCrashMonitorAPI`; it does not depend on the parked C-side
-monitor-base refactor.
+**Scope boundary**: plugin monitors only, running in a healthy process (MetricKit, Corpse, UI,
+Disk, Boot). Crash-time monitors (Signal, MachException) can never be Swift protocol dispatch;
+they stay C. The layer sits on the C `KSCrashMonitorAPI` table.
 
 **Access level**: the layer lives in its own target, `KSCrashMonitorPlugins` (product
 `MonitorPlugins`), and its developer-facing types are Swift `public`. Conformers today: the
-corpse monitor and MetricKit (`KSCrashMonitors`), `UIMonitor`, `DiskMonitor` and `BootMonitor`
-(each in its own module), and the profiler's internal `ProfileMonitor` (`KSCrashProfiler`);
-third parties conform via the public surface below.
+corpse monitor and MetricKit (`KSCrashMonitors`), and `UIMonitor`, `DiskMonitor` and `BootMonitor`
+(each in its own module); third parties conform via the public surface below.
 
 ## The developer surface
 
@@ -134,11 +132,10 @@ Design decisions, and why:
   runs the hook of a monitor that is half started. A readable state would have to read true during that callback,
   which is what the order rules out. A monitor whose events arrive from outside its control
   keeps its own flag if it needs one.
-- **`EventPayload` formalizes the callbackContext pattern.** The Profiler's `BoxedTimeProfile`
-  and the corpse monitor's `BoxedSnapshot` were the same idea hand-built twice: per-event data
-  boxed through `KSCrash_MonitorContext.callbackContext` to `writeInReportSection`. The host
-  boxes on `handle(payload:...)`, the bridge unboxes before `writeReportSection(payload:)`,
-  typed end to end.
+- **`EventPayload` formalizes the callbackContext pattern.** Per-event data travels boxed
+  through `KSCrash_MonitorContext.callbackContext` to `writeInReportSection`. The host boxes on
+  `handle(payload:...)`, the bridge unboxes before `writeReportSection(payload:)`, typed end to
+  end, so no monitor builds that box by hand.
 - **Eager instantiation, no replay window.** The monitor is built in `Monitor<M>.init`, before
   the bridge is registered anywhere, so there is no interval where an install/notify can arrive
   with no instance to receive it (the earlier install-time instantiation needed a replay of the
@@ -187,14 +184,12 @@ alongside a report already in flight (more land with the monitors that need them
 
 ## ReportSectionWriter
 
-Already existed in `KSCrashProfiler/Private` as `UnsafeReportWriter`; it is the wrapper that
-handles the C-struct quirks (re-passing the writer pointer to its own function pointers,
-`withCString` bridging, nil-name array-element convention, and the naming collision with the C
-`ReportWriter` typedef). It is promoted into the monitor layer (renamed to avoid the "unsafe"
-prefix reading as a warning about report-section writing specifically, when the whole layer is
-equally unsafe under the hood) and gains `encode(_ key:, _ value: some Encodable)` (JSONEncoder
-→ `addJSONElement`). The Profiler uses this shared writer; its private copy was deleted with
-the port.
+The wrapper that handles the C-struct quirks (re-passing the writer pointer to its own function
+pointers, `withCString` bridging, nil-name array-element convention, and the naming collision
+with the C `ReportWriter` typedef). Its name carries no "unsafe" prefix, which would read as a
+warning about report-section writing specifically when the whole layer is equally unsafe under
+the hood. `encode(_ key:, _ value: some Encodable)` writes an `Encodable` (JSONEncoder →
+`addJSONElement`).
 
 ## The bridge (the only unsafe code, written once)
 
@@ -230,7 +225,7 @@ into another's.
 | Disk (`DiskMonitor`) | Ported: its event-time free-storage refresh is a C function handed over as `unsafeCallbacks.willHandleEvent` |
 | Boot (`BootMonitor`) | Ported: records the boot time in `allMonitorsDidInstall()` |
 | MetricKit | Ported: `MetricKitMonitor: CrashMonitor` (writes no section and does not stitch, so both its C hooks stay NULL), registered via `MetricKitMonitor.plugin(.init())` (it has a real `Configuration`) |
-| Profiler | Ported: internal `ProfileMonitor: ReportSectionWriting` (id "profile", the report wire format), self-registering `shared` bridge |
+| Profiler | Not a monitor: a profile is written with `KSCrash.shared.report(.profile, id: .profile, capturing: .snapshot(...))` |
 
 **Module placement**: the layer lives in its own target, `KSCrashMonitorPlugins` (product
-`MonitorPlugins`), depended on by `KSCrashMonitors` and `KSCrashProfiler`.
+`MonitorPlugins`), which each module that defines a monitor depends on.

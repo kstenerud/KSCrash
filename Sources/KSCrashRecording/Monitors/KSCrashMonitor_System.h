@@ -52,7 +52,7 @@ static const uint8_t KSCrash_System_CurrentVersion = 2;
 /** mmap'd struct written once at init and flushed to disk by the kernel.
  *  No pointers — all data is inline so it survives across launches.
  *  Dynamic fields (freeMemory, usableMemory) are updated in-place
- *  at crash time via addContextualInfoToEvent.
+ *  at crash time via willHandleEvent.
  *
  *  All fields use fixed-width types (no platform typedefs like cpu_type_t,
  *  pid_t, or bool) so the on-disk layout is self-documenting and stable.
