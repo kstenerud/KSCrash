@@ -39,7 +39,7 @@ struct KSCrashMonitorAPI;
 /** Changes to the registered monitors, for tests.
  *
  *  An install decides the monitors for the whole run, so outside a test nothing adds one once
- *  they are enabled, and nothing removes, enables or disables one on its own. A test does: to
+ *  they are installed, and nothing removes, installs or uninstalls one on its own. A test does: to
  *  try one monitor by itself, or to add its monitor to a process another suite installed
  *  (the test bundles share one process, and it installs once).
  */
@@ -52,23 +52,27 @@ struct KSCrashMonitorAPI;
  */
 bool monitortest_addPlugin(const struct KSCrashMonitorAPI *api);
 
-/** Disables and removes the monitor registered under `monitorId`, if there is one.
+/** Uninstalls and removes the monitor registered under `monitorId`, if there is one.
  *
  * @param monitorId The monitor's id.
  */
 void monitortest_remove(const char *monitorId);
 
-/** Sets one registered monitor's enabled state. While a debugger is attached, a monitor
- *  flagged as unsafe under one stays disabled.
+/** Installs one registered monitor. While a debugger is attached, a monitor flagged as unsafe
+ *  under one is left alone.
  *
  * @param monitorId The monitor's id.
- *
- * @param isEnabled The state to set.
  */
-void monitortest_setEnabled(const char *monitorId, bool isEnabled);
+void monitortest_install(const char *monitorId);
 
-/** Disables every registered monitor. */
-void monitortest_disableAll(void);
+/** Uninstalls one registered monitor.
+ *
+ * @param monitorId The monitor's id.
+ */
+void monitortest_uninstall(const char *monitorId);
+
+/** Uninstalls every registered monitor. */
+void monitortest_uninstallAll(void);
 
 #ifdef __cplusplus
 }

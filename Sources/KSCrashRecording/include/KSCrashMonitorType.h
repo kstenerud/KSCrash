@@ -72,7 +72,7 @@ enum
     /** Monitor uncaught Objective-C NSExceptions. */
     KSCrashMonitorTypeNSException        = 1 << 3,
 
-    /** User-reported custom exceptions. Always enabled: it installs nothing
+    /** User-reported custom exceptions. Always installed: it installs nothing
      *  and only gates the reporting entry points. */
     KSCrashMonitorTypeUserReported       = 1 << 5,
 
@@ -86,7 +86,7 @@ enum
     KSCrashMonitorTypeHang           = 1 << 10,
 
     /* =======================================================================
-     * Infrastructure (always enabled; not crash detectors, they collect the
+     * Infrastructure (always installed; not crash detectors, they collect the
      * context every report depends on)
      * ======================================================================= */
 

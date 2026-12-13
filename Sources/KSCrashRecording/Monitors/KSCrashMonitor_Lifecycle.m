@@ -64,7 +64,8 @@ static KSCrash_ExceptionHandlerCallbacks g_callbacks = { 0 };
 static id g_appStateObserver = nil;
 static dispatch_source_t g_taskRoleHeartbeatTimer = NULL;
 
-static atomic_bool g_isEnabled = false;
+/** Checked by the heartbeat, whose timer can fire once more after it is cancelled. */
+static atomic_bool g_isRunning = false;
 
 /** Write the current task role to the sidecar if it changed.
  *  Call under the sidecar lock.
@@ -94,7 +95,7 @@ static void startTaskRoleHeartbeat(void)
     dispatch_source_set_timer(g_taskRoleHeartbeatTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
                               1 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
     dispatch_source_set_event_handler(g_taskRoleHeartbeatTimer, ^{
-        if (!atomic_load(&g_isEnabled)) return;
+        if (!atomic_load(&g_isRunning)) return;
         ks_spinlock_lock(&g_sidecarLock);
         KSCrash_LifecycleData *sc = g_sidecar;
         if (sc != NULL) {
@@ -349,7 +350,7 @@ static void monitorInit(KSCrash_ExceptionHandlerCallbacks *callbacks, __unused v
 
 /** Carry forward cumulative counters from the previous run's lifecycle.
  *
- *  Called from notifyPostSystemEnable. RunContext has already computed whether
+ *  Called from notifyRunContextReady. RunContext has already computed whether
  *  the previous run produced a report. Counters are preserved when no report
  *  was produced (clean shutdown, reboot, OS/app upgrade). */
 static void carryForwardFromPreviousRun(void)
@@ -395,7 +396,7 @@ static KSCrash_LifecycleData *createSidecar(void)
     sc->wallClockAtStartNs = ksdate_wallClockNanoseconds();
     sc->appStateTransitionTimeNs = sc->monotonicAtStartNs;
 
-    // Counter carry-forward is deferred to notifyPostSystemEnable so the
+    // Counter carry-forward is deferred to notifyRunContextReady so the
     // Termination monitor has already determined its reason by that point.
 
     sc->launchesSinceLastCrash++;
@@ -445,45 +446,42 @@ void kslifecycle_noteHangChange(bool hangActive)
     ks_spinlock_unlock(&g_sidecarLock);
 }
 
-static void setEnabled(bool isEnabled, __unused void *context)
+static bool onInstall(__unused void *context)
 {
-    bool expectEnabled = !isEnabled;
-    if (!atomic_compare_exchange_strong(&g_isEnabled, &expectEnabled, isEnabled)) {
-        return;
+    KSCrash_LifecycleData *sc = createSidecar();
+    if (!sc) {
+        return false;
     }
 
-    if (isEnabled) {
-        KSCrash_LifecycleData *sc = createSidecar();
-        if (!sc) {
-            atomic_store(&g_isEnabled, false);
-            return;
-        }
+    ks_spinlock_lock(&g_sidecarLock);
+    g_sidecar = sc;
+    ks_spinlock_unlock(&g_sidecarLock);
 
-        ks_spinlock_lock(&g_sidecarLock);
-        g_sidecar = sc;
-        ks_spinlock_unlock(&g_sidecarLock);
+    g_appStateObserver =
+        [KSCrashAppStateTracker.sharedInstance addObserverWithBlock:^(KSCrashAppTransitionState transitionState) {
+            onTransitionState(transitionState);
+        }];
 
-        g_appStateObserver =
-            [KSCrashAppStateTracker.sharedInstance addObserverWithBlock:^(KSCrashAppTransitionState transitionState) {
-                onTransitionState(transitionState);
-            }];
+    atomic_store(&g_isRunning, true);
+    startTaskRoleHeartbeat();
 
-        startTaskRoleHeartbeat();
-
-    } else {
-        stopTaskRoleHeartbeat();
-
-        g_appStateObserver = nil;
-
-        releaseSidecar();
-    }
+    return true;
 }
 
-static bool isEnabled_func(__unused void *context) { return g_isEnabled; }
+static void onUninstall(__unused void *context)
+{
+    atomic_store(&g_isRunning, false);
 
-// Runs after all monitors have been enabled. The Termination monitor has
+    stopTaskRoleHeartbeat();
+
+    g_appStateObserver = nil;
+
+    releaseSidecar();
+}
+
+// Runs after all monitors have been installed. The Termination monitor has
 // already determined its reason, so we can now carry forward counters.
-static void notifyPostSystemEnable(__unused void *context) { carryForwardFromPreviousRun(); }
+static void notifyRunContextReady(__unused void *context) { carryForwardFromPreviousRun(); }
 
 static void addContextualInfoToEvent(KSCrash_MonitorContext *eventContext, __unused void *context)
 {
@@ -528,9 +526,9 @@ KSCrashMonitorAPI *kscm_lifecycle_getAPI(void)
     if (kscma_initAPI(&api)) {
         api.init = monitorInit;
         api.monitorId = monitorId;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled_func;
-        api.notifyPostSystemEnable = notifyPostSystemEnable;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
+        api.notifyRunContextReady = notifyRunContextReady;
         api.addContextualInfoToEvent = addContextualInfoToEvent;
         api.createStitchedReport = kscm_lifecycle_createStitchedReport;
         api.priority = KSCrashStitchPriorityLifecycle;

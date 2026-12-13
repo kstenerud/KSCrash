@@ -29,7 +29,7 @@ See `.claude/rules/swift-monitors.md` for the Swift monitor layer.
 
 **Built-in monitors** (registered via `KSCrashMonitorType` flags):
 
-| Monitor | ID | Detects | Flags | Sidecar | postSystemEnable |
+| Monitor | ID | Detects | Flags | Sidecar | runContextReady |
 |---|---|---|---|---|---|
 | MachException | `"MachException"` | Mach-level exceptions (EXC_BAD_ACCESS, etc.) | AsyncSafe, DebuggerUnsafe | — | No |
 | Signal | `"Signal"` | POSIX signals (SIGSEGV, SIGABRT, SIGTERM, etc.) | AsyncSafe | — | No |
@@ -46,16 +46,16 @@ See `.claude/rules/swift-monitors.md` for the Swift monitor layer.
 
 **Plugin monitors** (registered via `InstallConfiguration.plugins`):
 
-| Monitor | ID | Module | Detects | postSystemEnable |
+| Monitor | ID | Module | Detects | runContextReady |
 |---|---|---|---|---|
-| DiskMonitor | `"DiscSpace"` | KSCrashDiskMonitor | Storage and free space, fed into the System run sidecar at enable and every 60s; free space refreshed at event time by a C hook; SystemStitch delivers | No |
-| UIMonitor | `"UI"` | KSCrashUIMonitor | Battery level and state, followed while enabled, and protected-data availability at enable (an app only), both fed into the Resource run sidecar through `KSCrashResource.h`; reads UIKit on the main thread, so an install off the main thread records them on the main queue's next turn. ResourceStitch delivers | No |
-| BootMonitor | `"BootTime"` | KSCrashBootMonitor | Boot time, recorded once into the System run sidecar (post-monitors-enabled); SystemStitch delivers | No |
+| DiskMonitor | `"DiscSpace"` | KSCrashDiskMonitor | Storage and free space, fed into the System run sidecar at install and every 60s; free space refreshed at event time by a C hook; SystemStitch delivers | No |
+| UIMonitor | `"UI"` | KSCrashUIMonitor | Battery level and state, followed while running, and protected-data availability at install (an app only), both fed into the Resource run sidecar through `KSCrashResource.h`; reads UIKit on the main thread, so an install off the main thread records them on the main queue's next turn. ResourceStitch delivers | No |
+| BootMonitor | `"BootTime"` | KSCrashBootMonitor | Boot time, recorded once into the System run sidecar (all-monitors-installed); SystemStitch delivers | No |
 | MetricKit | `"MetricKit"` | Monitors | Apple MetricKit diagnostics (async, hours/days post-crash). Built on the Swift monitor layer (`.claude/rules/swift-monitors.md`). | No |
 | Profiler | `"profile"` (the id doubles as the report's `crash.error.type` and section key; never rename) | KSCrashProfiler | Sampling profiler (thread backtraces at intervals) | No |
 | Corpse | `"corpse"` | CrashReportExtension | Other processes' corpses, from an iOS 27 CrashReportExtension. In the extension, `KSCrash.shared.installForCorpseReporting(with:)` (module `KSCrashCrashReportExtension`) registers it and `KSCrash.shared.captureCrashReport(from:)` drives it. In the app that pulls the extension's reports (`SendConfiguration.reportSources`), register it via `config.plugins = [CrashReportExtensionMonitor.plugin()]`: it detects nothing there and stitches in the final pass (priority `KSCrashStitchPriorityCorpse`, above every sidecar layer), replacing run-cached values with the report's embedded at-death snapshot data and then moving that snapshot out of its private scratch section `crash.error.corpse` to the report root as `corpse` (the snapshot describes the whole dead process, and the section is not part of the public `monitor_data` namespace). Its reports are written with `error.type = "mach"` (context `errorTypeOverride`); the same final stitch retypes one that died of an uncaught language exception to what an in-process report of that crash carries, read from the `__crash_info` messages CoreFoundation and libc++abi leave on its images (`CorpseLanguageException.swift`): `nsexception` with its name, reason and `crash.last_exception_backtrace`, or `cpp_exception` with its type and `what()`. Only a corpse that died of SIGABRT is read (CoreFoundation writes its message before the app's own handler runs, so a handler that keeps the process alive leaves it behind), and wording it does not recognize leaves the report `mach`. Built on the Swift monitor layer (`.claude/rules/swift-monitors.md`). | No (never fires in extension mode) |
 
-**Corpse-reporting install** (`kscrash_installForCorpseReporting`): a reporter-only process that writes reports about other processes and detects no crashes of its own. It initializes the report store and pipeline, registers the given plugins, enables them, and fires `notifyPostMonitorsEnabled`; it runs no crash-detection monitors, no RunContext (so `notifyPostSystemEnable` never fires), no run id of its own (a capture loads the crashed run's), no run summaries, no console log, and no pruning. On the app side, `SendConfiguration.reportSources` lists the same `CorpseReportingConfiguration` (a `ReportSource`); `sendReports(with:)` then first takes the extension's reports into the app store one at a time (`Store.takeIn(from:)`, each report under its own name, never replacing an existing one, and skipping an id the store already holds), where they stitch against their run's sidecars and send like any other report. The extension's store writes each report into a staging directory below its Reports and renames it up on completion, so the app's ingest never sees a report still being written.
+**Corpse-reporting install** (`kscrash_installForCorpseReporting`): a reporter-only process that writes reports about other processes and detects no crashes of its own. It initializes the report store and pipeline, registers the given plugins, installs them, and fires `notifyAllMonitorsInstalled`; it runs no crash-detection monitors, no RunContext (so `notifyRunContextReady` never fires), no run id of its own (a capture loads the crashed run's), no run summaries, no console log, and no pruning. On the app side, `SendConfiguration.reportSources` lists the same `CorpseReportingConfiguration` (a `ReportSource`); `sendReports(with:)` then first takes the extension's reports into the app store one at a time (`Store.takeIn(from:)`, each report under its own name, never replacing an existing one, and skipping an id the store already holds), where they stitch against their run's sidecars and send like any other report. The extension's store writes each report into a staging directory below its Reports and renames it up on completion, so the app's ingest never sees a report still being written.
 
 ### Event Classification
 
@@ -69,7 +69,7 @@ Three fields classify each event. See `run-context.md` for how these feed into t
 
 Rules: when `isFatal=true`, `isCleanExit` must be explicitly set. When `isFatal=false`, `isCleanExit` is meaningless. Only the Lifecycle observer and clean-exit signal handler set `cleanExit=true`; dirty crashes explicitly set it to `false`.
 
-**Remote-subject exception**: an event with `requirements.isRemoteSubject` (a corpse report written by a crash extension) describes another task's death. Its `isFatal` classifies the event for the report only; no process-local effect fires: no threads of the reporting process are suspended, no fatal handler state latches, monitors stay enabled, and Lifecycle leaves `cleanShutdown`/`fatalReported` untouched. Consumers that react to "this process is dying" must use `kscexc_isLocallyFatal()`, never bare `isFatal`.
+**Remote-subject exception**: an event with `requirements.isRemoteSubject` (a corpse report written by a crash extension) describes another task's death. Its `isFatal` classifies the event for the report only; no process-local effect fires: no threads of the reporting process are suspended, no fatal handler state latches, monitors stay installed, and Lifecycle leaves `cleanShutdown`/`fatalReported` untouched. Consumers that react to "this process is dying" must use `kscexc_isLocallyFatal()`, never bare `isFatal`.
 
 **Event matrix:**
 
@@ -115,11 +115,11 @@ Monitors that write sidecar data each have a corresponding `*Stitch.m` file that
 
 ### Monitor Lifecycle Callbacks
 
-Monitors implement three enable-time callbacks:
+A monitor has no "enabled" state. The system installs it and later uninstalls it, and in between it is running; the system alone holds that, and a monitor never asks. Monitors implement up to three install-time callbacks, all optional:
 
-- **`setEnabled(true)`** — called during `kscm_enableMonitors()`. Install handlers, create sidecars, begin monitoring.
-- **`notifyPostMonitorsEnabled()`** — called during `kscm_notifyPostMonitorsEnabled()`, after all monitors are enabled but before RunContext init. Populate current-run sidecar data that RunContext needs for its analysis (e.g., BootTime writes `kern.boottime`, DiscSpace writes storage sizes). Optional (NULL-safe).
-- **`notifyPostSystemEnable()`** — called during `kscm_notifyPostSystemEnable()`, after RunContext is initialized. Read previous-run analysis and act on it (e.g., Termination injects a retroactive report). Only called for enabled monitors.
+- **`onInstall()`** — called during `kscm_installMonitors()`. Set handlers, create sidecars, begin monitoring. Returns whether the monitor started: false means it left itself stopped, it does not count as running, and `onUninstall()` is not called for it. A monitor with no `onInstall` has nothing to start and counts as running. `onUninstall()` stops the work; in an app it runs only for Signal and MachException inside a crash handler, and for a failed install taking back what it started.
+- **`notifyAllMonitorsInstalled()`** — called during `kscm_notifyAllMonitorsInstalled()`, after all monitors are installed but before RunContext init. Populate current-run sidecar data that RunContext needs for its analysis (e.g., BootTime writes `kern.boottime`, DiscSpace writes storage sizes). Optional (NULL-safe).
+- **`notifyRunContextReady()`** — called during `kscm_notifyRunContextReady()`, after RunContext is initialized. Read previous-run analysis and act on it (e.g., Termination injects a retroactive report). Both notifications reach only monitors that are running.
 
 ### Watchdog Monitor
 
@@ -139,14 +139,14 @@ A monitor's kind comes from how it was registered, never from what it declares:
 `kscm_addBuiltInMonitor` registers a built-in, and only the built-in table (`setMonitors` in
 `KSCrashC.c`) uses it; everything else, `kscm_addPluginMonitor` included, is a plugin. The registry asks
 a monitor for its id and flags once, when it is added, and answers from that record from then on.
-It holds each plugin's enabled state itself (the enable pass sets it),
-counting a plugin enabled only once its enable callback returns and no longer before its disable
-callback runs; built-ins still answer `isEnabled`, because Signal, MachException, CPPException and NSException
-report a handler that failed to install.
+It holds whether each monitor is running itself, built-in or plugin (the install pass sets it),
+counting a monitor running only once its `onInstall` has returned true and no longer before its
+`onUninstall` runs. Signal, MachException, CPPException and NSException never take their OS handler
+out to stop: it stays in place and passes on what reaches it.
 
 Inside a crash handler no plugin code runs except its `addContextualInfoToEvent`, which must
 therefore be async-signal-safe C (for a Swift monitor, `unsafeCallbacks.willHandleEvent`).
 
 ### KSCrashMonitorFlagAsyncSafe
 
-Each monitor declares flags via its `monitorFlags()` callback. If a monitor's `setEnabled()` implementation is async-signal-safe (no ObjC, no locks, no heap allocation), it should declare `KSCrashMonitorFlagAsyncSafe`. Currently only Signal and MachException do this. The crash handling path uses `kscmr_disableAsyncSafeMonitors()` to disable only these monitors (to restore original handlers for other crash reporters); it only ever considers built-ins. Monitors that do not declare this flag (e.g., Lifecycle, Deadlock, Watchdog, Termination) are skipped during crash-time disable because their `setEnabled()` uses ObjC messaging or other non-signal-safe operations, and they don't need cleanup since the process is terminating. If you write a new monitor whose `setEnabled()` uses ObjC or locks, do **not** set `KSCrashMonitorFlagAsyncSafe`.
+Each monitor declares flags via its `monitorFlags()` callback. If a monitor's `onUninstall()` is async-signal-safe (no ObjC, no locks, no heap allocation), it should declare `KSCrashMonitorFlagAsyncSafe`. Currently only Signal and MachException do this. The crash handling path uses `kscmr_uninstallAsyncSafeMonitors()` to uninstall only these monitors (so a handler of ours still in place passes the crash on to other crash reporters and does not report it twice); it only ever considers built-ins, and tells each one whatever state it is in. Monitors that do not declare this flag (e.g., Lifecycle, Deadlock, Watchdog, Termination) are skipped at crash time because their `onUninstall()` uses ObjC messaging or other non-signal-safe operations, and they don't need cleanup since the process is terminating. If you write a new monitor whose `onUninstall()` uses ObjC or locks, do **not** set `KSCrashMonitorFlagAsyncSafe`.

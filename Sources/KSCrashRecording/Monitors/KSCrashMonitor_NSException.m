@@ -47,18 +47,22 @@
 // ============================================================================
 
 static struct {
-    _Atomic(KSCM_InstalledState) installedState;
-    atomic_bool isEnabled;
+    _Atomic(KSCM_HandlerState) handlerState;
+    atomic_bool isRunning;
 
     /** The exception handler that was in place before we installed ours. */
     NSUncaughtExceptionHandler *previousUncaughtExceptionHandler;
 
     KSCrash_ExceptionHandlerCallbacks callbacks;
 
-    OnNSExceptionHandlerEnabled *onEnabled;
+    OnNSExceptionHandlerInstalled *onInstalled;
 } g_state;
 
-static bool isEnabled(__unused void *context) { return g_state.isEnabled && g_state.installedState == KSCM_Installed; }
+/** Whether this monitor deals with what reaches its handler. Once in place the handler is
+ *  never taken out to stop the monitor, since that would cut off whoever is chained behind
+ *  it, so it checks this and passes the event on when the monitor is not running.
+ */
+static bool isRunning(void) { return g_state.isRunning && g_state.handlerState == KSCM_HandlerSet; }
 
 // ============================================================================
 #pragma mark - Callbacks -
@@ -106,7 +110,7 @@ static KS_NOINLINE void handleException(NSException *exception, BOOL isUserRepor
                                         BOOL logAllThreads) KS_KEEP_FUNCTION_IN_STACKTRACE
 {
     KSLOG_DEBUG(@"Trapped exception %@", exception);
-    if (isEnabled(NULL)) {
+    if (isRunning()) {
         // Gather this info before we require async-safety (ObjC messaging is not signal-safe):
         const char *exceptionName = exception.name.UTF8String;
         const char *exceptionReason = exception.reason.UTF8String;
@@ -190,10 +194,10 @@ static void handleUncaughtException(NSException *exception) KS_KEEP_FUNCTION_IN_
     KS_THWART_TAIL_CALL_OPTIMISATION
 }
 
-static void install(void)
+static void setHandler(void)
 {
-    KSCM_InstalledState expectedState = KSCM_NotInstalled;
-    if (!atomic_compare_exchange_strong(&g_state.installedState, &expectedState, KSCM_Installed)) {
+    KSCM_HandlerState expectedState = KSCM_HandlerNotSet;
+    if (!atomic_compare_exchange_strong(&g_state.handlerState, &expectedState, KSCM_HandlerSet)) {
         return;
     }
 
@@ -207,20 +211,26 @@ static void install(void)
 #pragma mark - API -
 // ============================================================================
 
-static void setEnabled(bool enabled, __unused void *context)
+static bool onInstall(__unused void *context)
 {
-    bool expectedState = !enabled;
-    if (!atomic_compare_exchange_strong(&g_state.isEnabled, &expectedState, enabled)) {
-        // We were already in the expected state
-        return;
+    // Running before the handler goes in, so the handler deals with an event from its first
+    // moment in place.
+    g_state.isRunning = true;
+    setHandler();
+    if (g_state.handlerState != KSCM_HandlerSet) {
+        g_state.isRunning = false;
+        return false;
     }
+    if (g_state.onInstalled != NULL) {
+        g_state.onInstalled(handleUncaughtException, customNSExceptionReporter);
+    }
+    return true;
+}
 
-    if (enabled) {
-        install();
-        if (isEnabled(NULL) && g_state.onEnabled != NULL) {
-            g_state.onEnabled(handleUncaughtException, customNSExceptionReporter);
-        }
-    }
+static void onUninstall(__unused void *context)
+{
+    // The handler stays in place and passes on what reaches it.
+    g_state.isRunning = false;
 }
 
 static const char *monitorId(__unused void *context) { return "NSException"; }
@@ -239,10 +249,13 @@ KSCrashMonitorAPI *kscm_nsexception_getAPI(void)
         api.init = init;
         api.monitorId = monitorId;
         api.monitorFlags = monitorFlags;
-        api.setEnabled = setEnabled;
-        api.isEnabled = isEnabled;
+        api.onInstall = onInstall;
+        api.onUninstall = onUninstall;
     }
     return &api;
 }
 
-void kscm_nsexception_setOnEnabledHandler(OnNSExceptionHandlerEnabled *onEnabled) { g_state.onEnabled = onEnabled; }
+void kscm_nsexception_setOnInstalledHandler(OnNSExceptionHandlerInstalled *onInstalled)
+{
+    g_state.onInstalled = onInstalled;
+}

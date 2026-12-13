@@ -870,7 +870,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
         kscm_setSummarySidecarPathProvider(lifecycleSummarySidecarPath);
         KSCrashMonitorAPI *api = kscm_lifecycle_getAPI();
         XCTAssertTrue(monitortest_addPlugin(api));
-        XCTAssertFalse(api->isEnabled(api->context), @"The fixture must not create a live Lifecycle sidecar");
+        XCTAssertFalse(kscm_isMonitorRunning("Lifecycle"), @"The fixture must not create a live Lifecycle sidecar");
 
         XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath:@(_storeConfig.runSummariesPath)
                                                 withIntermediateDirectories:YES

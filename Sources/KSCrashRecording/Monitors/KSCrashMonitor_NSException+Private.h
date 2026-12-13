@@ -30,7 +30,7 @@
 
 typedef void KSCrashCustomNSExceptionReporter(NSException *exception, BOOL logAllThreads, int extraSkipFrames);
 
-typedef void OnNSExceptionHandlerEnabled(NSUncaughtExceptionHandler *uncaughtExceptionHandler,
-                                         KSCrashCustomNSExceptionReporter *customNSExceptionReporter);
+typedef void OnNSExceptionHandlerInstalled(NSUncaughtExceptionHandler *uncaughtExceptionHandler,
+                                           KSCrashCustomNSExceptionReporter *customNSExceptionReporter);
 
-void kscm_nsexception_setOnEnabledHandler(OnNSExceptionHandlerEnabled *onEnabled);
+void kscm_nsexception_setOnInstalledHandler(OnNSExceptionHandlerInstalled *onInstalled);

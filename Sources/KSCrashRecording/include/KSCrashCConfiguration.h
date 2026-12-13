@@ -157,7 +157,7 @@ typedef struct {
     int maxRunSummaryCount;
 
     /** The crash types that will be handled.
-     * Some crash types may not be enabled depending on circumstances (e.g., running in a debugger).
+     * Some crash types may not be installed depending on circumstances (e.g., running in a debugger).
      */
     KSCrashMonitorType monitors;
 

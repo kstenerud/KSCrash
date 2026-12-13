@@ -26,6 +26,7 @@
 
 #import <XCTest/XCTest.h>
 
+#import "KSCrashMonitor.h"
 #import "KSCrashMonitorContext.h"
 #import "KSCrashMonitor_MachException.h"
 #import "KSDebug.h"
@@ -100,13 +101,13 @@ static KSCrash_MonitorContext *countingNotify(__unused thread_t offendingThread,
     return &g_context;
 }
 
-static void installMonitor(void)
+static bool installMonitor(void)
 {
     getExceptionPorts(&g_runnerPorts);
     static KSCrash_ExceptionHandlerCallbacks callbacks = { .notify = countingNotify };
     KSCrashMonitorAPI *api = kscm_machexception_getAPI();
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    return api->onInstall(NULL);
 }
 
 #if !TARGET_OS_TV && !TARGET_OS_WATCH
@@ -153,7 +154,7 @@ typedef struct {
     [super setUp];
     // Installing would replace a debugger's exception ports, and a monitor another suite installed is
     // not this suite's to take down.
-    if (ksdebug_isBeingTraced() || kscm_machexception_getAPI()->isEnabled(NULL)) {
+    if (ksdebug_isBeingTraced() || kscm_isMonitorRunning("MachException")) {
         return;
     }
     installMonitor();
@@ -268,8 +269,7 @@ typedef struct {
     XCTAssertEqual(getExceptionPorts(&after), KERN_SUCCESS);
     XCTAssertTrue(sameExceptionPorts(&after, &g_runnerPorts), @"The original exception ports did not come back");
 
-    installMonitor();
-    XCTAssertTrue(kscm_machexception_getAPI()->isEnabled(NULL), @"The monitor did not install again");
+    XCTAssertTrue(installMonitor(), @"The monitor did not install again");
 }
 
 #endif

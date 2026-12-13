@@ -153,7 +153,7 @@ final class TerminationReasonTests: IntegrationTestBase {
         ])
 
         // The current run also needs a boot timestamp for the comparison.
-        // BootTimeMonitor sets it via notifyPostSystemEnable, which runs
+        // BootTimeMonitor sets it via notifyRunContextReady, which runs
         // after ksruncontext_init, so we override it here too with a value
         // that differs by more than the 30s jitter threshold.
         app.launchEnvironment["KSCRASH_TEST_BOOT_TIMESTAMP"] = "1000000"

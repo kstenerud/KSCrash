@@ -50,7 +50,7 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 
 - (void)tearDown
 {
-    monitortest_disableAll();
+    monitortest_uninstallAll();
     kscm_testcode_restoreState(g_savedMonitorState);
     [super tearDown];
 }
@@ -58,26 +58,20 @@ static struct KSCrashMonitorSavedState *g_savedMonitorState;
 - (void)testInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_nsexception_getAPI();
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
     [NSThread sleepForTimeInterval:0.1];
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    api->onUninstall(NULL);
 }
 
 - (void)testDoubleInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_nsexception_getAPI();
 
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
 
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    api->onUninstall(NULL);
+    api->onUninstall(NULL);
 }
 
 // The handler callbacks an install would provide: a context to fill and a
@@ -111,7 +105,7 @@ static void stubHandle_deprecated(KSCrash_MonitorContext *context)
                                                     .handle = stubHandle_deprecated,
                                                     .handleWithResult = stubHandle };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
 }
 
 - (void)testReportUserNSException

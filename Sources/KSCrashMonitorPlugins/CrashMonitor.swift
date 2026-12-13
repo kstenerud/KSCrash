@@ -61,18 +61,27 @@ public protocol CrashMonitor: AnyObject {
     /// `init` is written without this monitor's report section.
     init(host: MonitorHost<EventPayload>, configuration: Configuration)
 
-    /// The system enabled or disabled the monitor. A monitor starts its work when enabled and
-    /// stops it when disabled, so while it is running it is enabled and never needs to ask.
-    func enabledDidChange(_ isEnabled: Bool)
+    /// Starts the monitor's work. The system calls it once, when it installs its monitors.
+    ///
+    /// Return true when the monitor is running, and false when it could not start. A monitor
+    /// that returns false must have left itself stopped, and `uninstall()` is not called for
+    /// it. A monitor never needs to ask whether it is running: it is, from a true return here
+    /// until `uninstall()`. Defaults to doing nothing and returning true.
+    func install() -> Bool
 
-    /// After all monitors are enabled, before RunContext init (notifyPostMonitorsEnabled).
-    func monitorsDidEnable()
+    /// Stops the monitor's work. Defaults to doing nothing.
+    func uninstall()
 
-    /// After RunContext is initialized (notifyPostSystemEnable). Never fires in an
-    /// extension-reporting install, where RunContext does not initialize.
-    func systemDidEnable()
+    /// Every monitor has been installed, and the run context is not set up yet: the moment to
+    /// record current-run data it needs. Only called while this monitor is running.
+    func allMonitorsDidInstall()
 
-    /// What this monitor does inside a crash handler while it is enabled. Fixed for the
+    /// The run context is ready, so the previous run's data can be read. Only called while
+    /// this monitor is running, and never in an extension-reporting install, which has no run
+    /// context.
+    func runContextDidBecomeReady()
+
+    /// What this monitor does inside a crash handler while it is running. Fixed for the
     /// monitor's lifetime: read once, when it is created. Defaults to nothing.
     var unsafeCallbacks: UnsafeMonitorCallbacks { get }
 }
@@ -80,9 +89,10 @@ public protocol CrashMonitor: AnyObject {
 extension CrashMonitor {
     public static var flags: MonitorFlags { .plugin }
     public static var stitchPriority: Int { 0 }
-    public func enabledDidChange(_ isEnabled: Bool) {}
-    public func monitorsDidEnable() {}
-    public func systemDidEnable() {}
+    public func install() -> Bool { true }
+    public func uninstall() {}
+    public func allMonitorsDidInstall() {}
+    public func runContextDidBecomeReady() {}
     public var unsafeCallbacks: UnsafeMonitorCallbacks { UnsafeMonitorCallbacks() }
 }
 
@@ -90,7 +100,7 @@ extension CrashMonitor {
 /// die. Each callback must be a C function. Nothing here may allocate, lock, or touch the Swift or
 /// Objective-C runtimes, and a Swift closure passed as `@convention(c)` is still Swift.
 public struct UnsafeMonitorCallbacks: Sendable {
-    /// Called for each event while the monitor is enabled, before the event is handled: the moment
+    /// Called for each event while the monitor is running, before the event is handled: the moment
     /// to bring the monitor's own data up to date, or to fill in the event's context. The second
     /// argument carries nothing for the callback.
     public typealias WillHandleEvent =

@@ -92,7 +92,7 @@ extension KSCrash {
         // The monitor exists immediately, but it is only connected to the pipeline once
         // installForCorpseReporting has run.
         let bridge = CorpseReporting.bridge
-        guard bridge.isInstalled else {
+        guard bridge.isRegistered else {
             throw CrashReportExtensionMonitor.CaptureFailure()
         }
         return try bridge.monitor.writeReport(

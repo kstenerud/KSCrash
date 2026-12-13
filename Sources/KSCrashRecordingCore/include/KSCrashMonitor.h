@@ -45,45 +45,40 @@ extern "C" {
 // ============================================================================
 
 /**
- * Enable all added crash monitors.
- *
- * Enables all monitors that have been added to the system. However, not all
- * monitors may be activated due to certain conditions. Monitors that are
- * considered unsafe in a debugging environment or require specific safety
- * measures for asynchronous operations may not be activated.
+ * Installs every monitor that has been added: each one's onInstall is called, and the monitor
+ * is running when that returns true. A monitor flagged KSCrashMonitorFlagDebuggerUnsafe is
+ * left out while a debugger is attached. A monitor that could not start is left stopped, and
+ * the rest go on.
  *
  * This fixes the monitors for the run: it runs once, and from its start no monitor is added.
  * A second call is refused, and asserts in debug.
  *
  * A plugin does not count toward the result. When monitors that count were added and none of
- * them started, the pass stops whatever it did start, so it leaves nothing running.
+ * them started, the pass uninstalls whatever it did start, so it leaves nothing running.
  *
- * @return bool True if at least one monitor that counts was enabled. False if none was, or the
+ * @return bool True if at least one monitor that counts is running. False if none is, or the
  *         call was refused.
  */
-bool kscm_enableMonitors(void);
+bool kscm_installMonitors(void);
 
 /**
- * Notify all enabled monitors that monitors have been enabled.
+ * Tells every running monitor that all the monitors have been installed.
  *
- * Called after enableMonitors but before RunContext init.  Monitors that
- * populate current-run sidecar data needed by RunContext (e.g. boot time)
- * should do so here.
+ * Called after kscm_installMonitors and before the run context is set up. A monitor that
+ * records current-run data the run context needs (e.g. boot time) does so here.
  */
-void kscm_notifyPostMonitorsEnabled(void);
+void kscm_notifyAllMonitorsInstalled(void);
 
 /**
- * Notify all enabled monitors that the system is fully initialized.
- *
- * Monitors may use this callback to read previous-run analysis from RunContext.
- * Must only be called after RunContext has been initialized.
+ * Tells every running monitor that the run context is ready, so the previous run's data can
+ * be read. Must only be called after the run context has been set up.
  */
-void kscm_notifyPostSystemEnable(void);
+void kscm_notifyRunContextReady(void);
 
 /**
  * Removes every monitor, for an install that failed to take back what it registered.
  *
- * Refused, with an assert in debug, while any monitor is enabled: an install that failed has
+ * Refused, with an assert in debug, while any monitor is running: an install that failed has
  * none running, and monitors that are running stay for the run.
  */
 void kscm_removeAllMonitors(void);
@@ -94,16 +89,11 @@ void kscm_removeAllMonitors(void);
  * @param api Pointer to the monitor's API.
  * @return `true` if the monitor was successfully added, `false` if it was not.
  *
- * This function attempts to add a monitor to the system. Monitors with `NULL`
- * identifiers or identical identifiers to already added monitors are not
- * added to avoid issues and duplication. Even if a monitor is successfully
- * added, it does not guarantee that the monitor will be activated. Activation
- * depends on various factors, including the environment, debugger presence,
- * and async safety requirements.
+ * A monitor without an id, or with one already registered, is not added. Being added does
+ * not install the monitor: kscm_installMonitors does that, and the monitor is running only
+ * when its onInstall says so. The system holds that, and never asks the monitor for it.
  *
- * The system holds a plugin's enabled state, and never asks the plugin for it.
- *
- * The install decides the monitors for the whole run: once kscm_enableMonitors has been
+ * The install decides the monitors for the whole run: once kscm_installMonitors has been
  * called, an add is refused, and asserts in debug.
  */
 bool kscm_addPluginMonitor(const KSCrashMonitorAPI *api);
@@ -117,12 +107,12 @@ bool kscm_addPluginMonitor(const KSCrashMonitorAPI *api);
  */
 bool kscm_addBuiltInMonitor(const KSCrashMonitorAPI *api);
 
-/** Whether the monitor registered under `monitorId` is enabled.
+/** Whether the monitor registered under `monitorId` is running.
  *
  * @param monitorId The monitor's id.
  * @return false when no monitor is registered under that id.
  */
-bool kscm_isMonitorEnabled(const char *monitorId);
+bool kscm_isMonitorRunning(const char *monitorId);
 
 /** Copy every registered monitor that implements createStitchedReport into `buffer`, by value,
  * up to `capacity`. Drives the final stitch pass (KSCrashSidecarScopeFinal).

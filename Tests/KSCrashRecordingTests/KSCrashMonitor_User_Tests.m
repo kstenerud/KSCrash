@@ -105,9 +105,9 @@ static KSCrash_MonitorContext *heapContext(void)
 - (void)tearDown
 {
     kscm_user_testcode_setExitFunction(NULL);
-    // Off before the restore, which gives a monitor its real callbacks back only when it
-    // finds it disabled.
-    kscm_user_getAPI()->setEnabled(false, NULL);
+    // Stopped before the restore, which starts again only the monitors that were running when
+    // the state was saved.
+    kscm_user_getAPI()->onUninstall(NULL);
     kscm_testcode_restoreState(_savedMonitorState);
     [NSThread.currentThread.threadDictionary removeObjectForKey:kRunningTestKey];
     [super tearDown];
@@ -119,17 +119,15 @@ static KSCrash_MonitorContext *heapContext(void)
     KSCrashMonitorAPI *api = kscm_user_getAPI();
     KSCrash_ExceptionHandlerCallbacks callbacks = { .notify = stubNotify, .handleWithResult = stubHandle };
     api->init(&callbacks, NULL);
-    api->setEnabled(true, NULL);
+    api->onInstall(NULL);
     kscm_user_testcode_setExitFunction(recordExit);
 }
 
 - (void)testInstallAndRemove
 {
     KSCrashMonitorAPI *api = kscm_user_getAPI();
-    api->setEnabled(true, NULL);
-    XCTAssertTrue(api->isEnabled(NULL));
-    api->setEnabled(false, NULL);
-    XCTAssertFalse(api->isEnabled(NULL));
+    XCTAssertTrue(api->onInstall(NULL));
+    api->onUninstall(NULL);
 }
 
 /** The handler frees the event's context, so the exit is decided without reading it again. A
