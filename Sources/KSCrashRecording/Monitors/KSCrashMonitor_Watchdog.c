@@ -134,8 +134,8 @@
 //
 // Sidecar files
 // -------------
-// A sidecar is a small mmap'd binary file (KSHangSidecar, 40 bytes), one per
-// run, re-created for each hang by building it aside and renaming it into
+// The sidecar is a small mmap'd run sidecar (KSCrash_HangData, 48 bytes), one
+// per run, re-created for each hang by building it aside and renaming it into
 // place.  It stores the latest end-timestamp and task
 // role, and is updated in-place on each timer fire via direct memory writes
 // (the kernel flushes dirty pages to disk).  This avoids re-writing the
@@ -220,7 +220,7 @@ typedef struct KSHangMonitor {
     // mmap'd, or NULL. Attached and detached under `lock`, and written under it:
     // the main thread marks an ended hang in it (mainRunLoopActivity), while only
     // the watchdog thread maps, unmaps and removes it.
-    KSHangSidecar *sidecar;
+    KSCrash_HangData *sidecar;
     // Only the watchdog thread touches this, and watchdog_destroy once that
     // thread has stopped, so it takes no lock.
     char sidecarPath[PATH_MAX];
@@ -258,7 +258,7 @@ static const char *monitorId(__unused void *context);
 // never one ksfu_mmap has just truncated or whose fields are not written yet.
 // The mapping follows the file to its new name. This is file I/O, so it never
 // runs with monitor->lock held.
-static KSHangSidecar *sidecar_create(const char *path, const KSHangState *hang)
+static KSCrash_HangData *sidecar_create(const char *path, const KSHangState *hang)
 {
     char tempPath[PATH_MAX];
     if (strlcpy(tempPath, path, sizeof(tempPath)) >= sizeof(tempPath) ||
@@ -267,14 +267,13 @@ static KSHangSidecar *sidecar_create(const char *path, const KSHangState *hang)
         return NULL;
     }
 
-    KSHangSidecar *sc = (KSHangSidecar *)ksfu_mmap(tempPath, sizeof(KSHangSidecar));
+    KSCrash_HangData *sc = (KSCrash_HangData *)ksfu_mmap(tempPath, sizeof(KSCrash_HangData));
     if (!sc) {
         KSLOG_ERROR("Failed to mmap sidecar at %s", tempPath);
         return NULL;
     }
 
-    sc->magic = KSHANG_SIDECAR_MAGIC;
-    sc->version = KSHANG_SIDECAR_CURRENT_VERSION;
+    sc->header = (KSSidecarHeader) { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion };
     sc->recovered = false;
     sc->startTimestamp = hang->timestamp;
     sc->startRole = hang->role;
@@ -286,14 +285,14 @@ static KSHangSidecar *sidecar_create(const char *path, const KSHangState *hang)
 
     if (rename(tempPath, path) != 0) {
         KSLOG_ERROR("Failed to publish sidecar at %s: %s", path, strerror(errno));
-        ksfu_munmap(sc, sizeof(KSHangSidecar));
+        ksfu_munmap(sc, sizeof(KSCrash_HangData));
         unlink(tempPath);
         return NULL;
     }
     return sc;
 }
 
-static void sidecar_update(KSHangSidecar *sc, uint64_t endTimestamp, task_role_t endRole, uint8_t endTransitionState)
+static void sidecar_update(KSCrash_HangData *sc, uint64_t endTimestamp, task_role_t endRole, uint8_t endTransitionState)
 {
     if (!sc) {
         return;
@@ -308,11 +307,11 @@ static void sidecar_update(KSHangSidecar *sc, uint64_t endTimestamp, task_role_t
 static void sidecar_release(KSHangMonitor *monitor)
 {
     os_unfair_lock_lock(&monitor->lock);
-    KSHangSidecar *sidecar = monitor->sidecar;
+    KSCrash_HangData *sidecar = monitor->sidecar;
     monitor->sidecar = NULL;
     os_unfair_lock_unlock(&monitor->lock);
     if (sidecar) {
-        ksfu_munmap(sidecar, sizeof(KSHangSidecar));
+        ksfu_munmap(sidecar, sizeof(KSCrash_HangData));
     }
 }
 
@@ -380,7 +379,7 @@ static void populateReportForCurrentHang(KSHangMonitor *monitor)
     // Outside the lock: file I/O, and a call into another monitor. monitor->sidecar
     // is NULL here: every way a hang ends releases it.
     char sidecarPath[PATH_MAX] = { 0 };
-    KSHangSidecar *sidecar = NULL;
+    KSCrash_HangData *sidecar = NULL;
     if (g_callbacks.getRunSidecarPath &&
         g_callbacks.getRunSidecarPath(monitorId(NULL), sidecarPath, sizeof(sidecarPath))) {
         sidecar = sidecar_create(sidecarPath, &hang);
