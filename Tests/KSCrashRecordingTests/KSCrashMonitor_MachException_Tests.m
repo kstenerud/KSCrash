@@ -124,6 +124,20 @@ static bool faultInAChildProcess(void)
     int status = 0;
     return child > 0 && waitpid(child, &status, 0) == child;
 }
+
+// mach_exception_raise's request, as mach_exc.defs lays it out.
+#pragma pack(push, 4)
+typedef struct {
+    mach_msg_header_t head;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t thread;
+    mach_msg_port_descriptor_t task;
+    NDR_record_t ndr;
+    exception_type_t exception;
+    mach_msg_type_number_t codeCount;
+    mach_exception_data_type_t code[2];
+} ClassicMessage;
+#pragma pack(pop)
 #endif
 #endif
 
@@ -196,6 +210,44 @@ static bool faultInAChildProcess(void)
     for (mach_msg_type_number_t i = 0; i < after.count; i++) {
         XCTAssertTrue(MACH_PORT_VALID(after.ports[i]), @"mask 0x%x lost its handler", after.masks[i]);
     }
+}
+
+// A child can fetch a send right to the handler's port and send it anything. A message from it that
+// claims to be this task's exception must not be reported, and the handler stays installed.
+- (void)testDoesNotTakeAMessageFromAnotherProcessForAnException
+{
+    ExceptionPorts before;
+    XCTAssertEqual(getExceptionPorts(&before), KERN_SUCCESS);
+    ClassicMessage message = {
+        .head = { .msgh_size = sizeof(message), .msgh_id = 2405 },
+        .task = { .name = mach_task_self() },
+        .exception = EXC_BAD_ACCESS,
+        .codeCount = 2,
+    };
+    const int notifiesBefore = atomic_load(&g_notifyCount);
+    pid_t child = fork();
+    if (child == 0) {
+        signal(SIGSEGV, SIG_DFL);
+        signal(SIGBUS, SIG_DFL);
+        ExceptionPorts ports;
+        if (getExceptionPorts(&ports) == KERN_SUCCESS && ports.count > 0) {
+            message.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+            message.head.msgh_remote_port = ports.ports[0];
+            mach_msg(&message.head, MACH_SEND_MSG, sizeof(message), 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
+                     MACH_PORT_NULL);
+        }
+        // The handler takes messages in order, so once this fault has been dealt with it is past the message.
+        *(volatile int *)0x42 = 1;
+        _exit(0);
+    }
+    int status = 0;
+    XCTAssertEqual(waitpid(child, &status, 0), child);
+
+    XCTAssertEqual(atomic_load(&g_notifyCount), notifiesBefore,
+                   @"A message from another process was handled as an exception");
+    ExceptionPorts after;
+    XCTAssertEqual(getExceptionPorts(&after), KERN_SUCCESS);
+    XCTAssertTrue(sameExceptionPorts(&after, &before), @"The handler did not stay installed");
 }
 #endif
 

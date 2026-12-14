@@ -85,6 +85,7 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 // ============================================================================
@@ -279,16 +280,27 @@ static bool isRequestFromThisTask(const ExceptionRequest *request)
     return isThisTask;
 }
 
-/** Drop the port rights an exception message from another process brought in. */
-static void releaseRequestRights(const ExceptionRequest *request)
+/** Whether the kernel sent the message, or a handler in this process forwarded it. Anything holding a
+ * send right to the port can send it anything, and a child process inherits the task's exception
+ * ports and can fetch one. */
+static bool isFromTheKernelOrThisProcess(const ExceptionRequest *request)
 {
-    const task_t thisTask = mach_task_self();
-    if (isClassicRequest(request)) {
-        mach_port_deallocate(thisTask, request->classic.thread.name);
-        mach_port_deallocate(thisTask, request->classic.task.name);
-    } else {
-        mach_port_deallocate(thisTask, request->identityProtected.taskIdentityToken.name);
-    }
+    // The audit trailer the receive asks for follows the message. Its pid is where audit_token_to_pid
+    // reads it, and the kernel's own messages carry pid 0.
+    mach_msg_audit_trailer_t trailer;
+    memcpy(&trailer, (const uint8_t *)request + round_msg(request->Head.msgh_size), sizeof(trailer));
+    const pid_t sender = (pid_t)trailer.msgh_audit.val[5];
+    return sender == 0 || sender == getpid();
+}
+
+/** Drop the port rights a declined message brought in, going by what the kernel says it carries rather
+ * than by port names its sender may have chosen. Call it after replying: the reply right goes with the
+ * reply. */
+static void releaseRequestRights(ExceptionRequest *request)
+{
+    request->Head.msgh_remote_port = MACH_PORT_NULL;
+    request->Head.msgh_bits &= ~(mach_msg_bits_t)MACH_MSGH_BITS_REMOTE_MASK;
+    mach_msg_destroy(&request->Head);
 }
 
 static bool canCurrentPortsHandleException(exception_type_t exc)
@@ -418,8 +430,10 @@ static kern_return_t waitForException(ExceptionContext *ctx)
     ctx->request->Head.msgh_local_port = ctx->exceptionPort;
     ctx->request->Head.msgh_size = ctx->requestSize;
 
-    kern_return_t kr = mach_msg(&ctx->request->Head, MACH_RCV_MSG | MACH_RCV_LARGE, 0, ctx->request->Head.msgh_size,
-                                ctx->exceptionPort, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    const mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_LARGE | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
+                                      MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
+    kern_return_t kr = mach_msg(&ctx->request->Head, options, 0, ctx->request->Head.msgh_size, ctx->exceptionPort,
+                                MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
     if (kr == KERN_SUCCESS) {
         KSLOG_DEBUG("Thread %s: Trapped mach exception code 0x%llx, subcode 0x%llx", ctx->threadName,
                     requestCode(ctx->request)[0], requestCode(ctx->request)[1]);
@@ -539,7 +553,9 @@ static void *exceptionHandlerThreadMain(void *data)
 
     for (;;) {
         const kern_return_t kr = waitForException(ctx);
-        if (kr == KERN_SUCCESS && isRequestFromThisTask(ctx->request)) {
+        // Only a message from the kernel or this process is read: the port names in any other are only
+        // numbers its sender chose.
+        if (kr == KERN_SUCCESS && isFromTheKernelOrThisProcess(ctx->request) && isRequestFromThisTask(ctx->request)) {
             break;
         }
         if (kr != KERN_SUCCESS && (kr & ~MACH_MSG_MASK) != MACH_RCV_BODY_ERROR) {
@@ -559,12 +575,13 @@ static void *exceptionHandlerThreadMain(void *data)
             g_state.installedState = KSCM_Uninstalled;
             return NULL;
         }
-        // Another process's exception, or a body error: the header arrived but a port right in the
-        // body did not fit in this task's port space, so whose exception it is cannot be checked. A
-        // faulting thread waits on the reply either way: decline it and keep waiting for one of ours.
+        // Another process's message, or a body error: the header arrived but a port right in the body
+        // did not fit in this task's port space, so whose exception it is cannot be checked. A faulting
+        // thread may wait on the reply either way (under Rosetta a child sends its own exception, not
+        // the kernel): decline it and keep waiting for one of ours.
         KSLOG_DEBUG("Thread %s: Declining an exception that is not ours to report", ctx->threadName);
-        releaseRequestRights(ctx->request);
         sendExceptionReply(ctx, false);
+        releaseRequestRights(ctx->request);
     }
     const exception_type_t exc = requestException(ctx->request);
 

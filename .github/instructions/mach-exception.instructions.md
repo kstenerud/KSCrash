@@ -38,6 +38,24 @@ them. When a decision changes or a new one is made, it is recorded here.
   they may belong to someone registered since. A body error is not one of
   these failures: its header arrived and a faulting thread waits on the reply,
   so it is declined like another process's exception.
+- **Only messages from the kernel, or forwarded by a handler in this process,
+  are read.** A child process inherits the task's exception ports and can
+  send the handler anything. The receive asks for the audit trailer, and a
+  message from any other sender is declined unread, like another process's
+  exception, with its rights given up by `mach_msg_destroy`, which goes by
+  what the kernel says the message carries. Reading one would let a child
+  have its message reported as this process's crash, make the handler give
+  up port names of its choosing, or get the process killed by naming one of
+  its receive rights as the identity token. It is declined rather than
+  dropped because under Rosetta a child sends its own exception, not the
+  kernel, and waits on the reply: dropped, the child hangs.
+- **A message's id and layout go unchecked, and an oversized message stops
+  the handler.** Past the sender check, a message comes from the kernel, which
+  sends only the format the port is registered for, or from this process,
+  whose code could already do anything to it. A message too large for the
+  buffer can only come from a hostile child process on macOS, and the worst it
+  does is stop the Mach handler for the rest of the run, with the signal
+  monitor still reporting crashes. Neither is worth the code.
 - **The fault signals are unblocked before the handler replies.** `abort()`
   blocks every signal process-wide before raising `SIGABRT`, and a thread that
   faults meanwhile is handed a signal it cannot take once the exception is
