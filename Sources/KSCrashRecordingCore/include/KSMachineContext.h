@@ -75,6 +75,16 @@ int ksmc_contextSize(void);
  */
 bool ksmc_getContextForThread(KSThread thread, struct KSMachineContext *destinationContext, bool isCrashedContext);
 
+/** Find one thread of a task by its kernel thread id (the id an identity-protected Mach
+ * exception message carries in place of a thread port).
+ *
+ * @param task The task the thread belongs to.
+ * @param threadID The kernel thread id to look for.
+ * @return A send right to the thread, which the caller owns, or MACH_PORT_NULL if the task's
+ *         threads could not be enumerated or none has the given id.
+ */
+thread_t ksmc_threadForID(task_t task, uint64_t threadID);
+
 /** Fill in a machine context from a signal handler.
  * A signal handler context is always assumed to be a crashed context.
  *
