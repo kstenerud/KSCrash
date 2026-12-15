@@ -395,6 +395,42 @@ static NSArray *g_test_strings;
     XCTAssertEqual(actual, expected, @"");
 }
 
+- (void)assertTaggedString:(NSString *)string truncatesTo:(int)bufferLength
+{
+    XCTAssertTrue(ksobjc_isTaggedPointer((__bridge void *)string), @"%@ is not a tagged pointer", string);
+    char buffer[32];
+    memset(buffer, 0x7f, sizeof(buffer));
+    int copied = ksobjc_copyStringContents((__bridge void *)string, buffer, bufferLength);
+    int expectedLength = bufferLength - 1;
+    XCTAssertEqual(copied, expectedLength);
+    XCTAssertEqual(strncmp(buffer, string.UTF8String, (size_t)expectedLength), 0);
+    XCTAssertEqual(buffer[expectedLength], 0);
+    for (size_t i = (size_t)bufferLength; i < sizeof(buffer); i++) {
+        XCTAssertEqual(buffer[i], 0x7f, @"%@ wrote past the buffer at index %zu", string, i);
+    }
+}
+
+- (void)testCopyStringContentsTaggedTruncate
+{
+    // One string for each tagged encoding: 8-bit ASCII, 6-bit and 5-bit.
+    [self assertTaggedString:[NSString stringWithFormat:@"%s", "abcdefg"] truncatesTo:3];
+    [self assertTaggedString:[NSString stringWithFormat:@"%s", "eilotrmap"] truncatesTo:3];
+    [self assertTaggedString:[NSString stringWithFormat:@"%s", "eilotrmapdn"] truncatesTo:3];
+}
+
+- (void)testCopyStringContentsTagged0Length
+{
+    NSString *string = [NSString stringWithFormat:@"%s", "abcdefg"];
+    XCTAssertTrue(ksobjc_isTaggedPointer((__bridge void *)string));
+    char buffer[16];
+    memset(buffer, 0x7f, sizeof(buffer));
+    int copied = ksobjc_copyStringContents((__bridge void *)string, buffer, 0);
+    XCTAssertEqual(copied, 0);
+    for (size_t i = 0; i < sizeof(buffer); i++) {
+        XCTAssertEqual(buffer[i], 0x7f, @"Wrote to a zero-length buffer at index %zu", i);
+    }
+}
+
 - (void)testCopyStringContentsUTF16
 {
     NSString *string = @"123 テスト 123";
