@@ -131,6 +131,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     _storeConfig.reportSidecarsPath = sidecarsPath.UTF8String;
     _storeConfig.runSidecarsPath = runSidecarsPath.UTF8String;
     _storeConfig.maxReportCount = 10;
+    _storeConfig.maxStitchAttempts = 3;
     kscrs_initialize(&_storeConfig);
     kscrs_setStitchConfig(&_storeConfig);
 }
@@ -190,7 +191,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 - (void)registerTestMonitor
 {
     _testMonitorAPI.monitorId = "FinalizerTestMonitor";
-    _testMonitorAPI.createStitchedReport = finalizerTestStitchReport;
+    _testMonitorAPI.createEditedReport = finalizerTestStitchReport;
     monitortest_addPlugin(&_testMonitorAPI);
 }
 
@@ -469,7 +470,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 
     // Register a monitor whose stitch callback always returns NULL
     _failingMonitorAPI.monitorId = "FailingTestMonitor";
-    _failingMonitorAPI.createStitchedReport = failingStitchReport;
+    _failingMonitorAPI.createEditedReport = failingStitchReport;
     monitortest_addPlugin(&_failingMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
@@ -496,7 +497,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     // finalization must not be held back by it (a plugin written to the old
     // always-a-path contract returns NULL exactly there).
     _failingMonitorAPI.monitorId = "FailingTestMonitor";
-    _failingMonitorAPI.createStitchedReport = failingStitchReport;
+    _failingMonitorAPI.createEditedReport = failingStitchReport;
     monitortest_addPlugin(&_failingMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
@@ -514,7 +515,7 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 
     // Register a monitor whose stitch callback returns the report unchanged
     _noopMonitorAPI.monitorId = "NoopTestMonitor";
-    _noopMonitorAPI.createStitchedReport = noopStitchReport;
+    _noopMonitorAPI.createEditedReport = noopStitchReport;
     monitortest_addPlugin(&_noopMonitorAPI);
 
     NSString *runId = [[NSUUID UUID] UUIDString];
@@ -528,6 +529,177 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 
     NSDictionary *report = [self readReportJSON:path];
     XCTAssertEqualObjects(report[@"report"][@"finalized"], @YES);
+}
+
+#pragma mark - Read Stitch Failure
+
+- (void)testReadKeepsAReportWhoseStitchFailsUntilTheStitchSucceeds
+{
+    [self prepareStore:@"testReadStitchFailure"];
+    _failingMonitorAPI.monitorId = "FailingTestMonitor";
+    _failingMonitorAPI.createEditedReport = failingStitchReport;
+    monitortest_addPlugin(&_failingMonitorAPI);
+
+    NSString *reportID = [self writeReportWithRunId:[[NSUUID UUID] UUIDString]];
+    [self writeReportSidecar:@"FailingTestMonitor" reportID:reportID contents:@"data"];
+    NSString *path = [self reportPathForID:reportID];
+    NSData *before = [NSData dataWithContentsOfFile:path];
+
+    // The stitch fails for a reason a later read can get past: the report is not
+    // handed out, and the file is left exactly as it was.
+    KSCrashReportReadStatus status = KSCrashReportReadStatusOK;
+    char *raw = kscrs_readReport(reportID.UTF8String, &_storeConfig, &status);
+    XCTAssertTrue(raw == NULL);
+    free(raw);
+    XCTAssertEqual(status, KSCrashReportReadStatusStitchFailed);
+    XCTAssertEqualObjects([NSData dataWithContentsOfFile:path], before);
+
+    // Once the stitch succeeds, the same report reads.
+    monitortest_remove("FailingTestMonitor");
+    _noopMonitorAPI.monitorId = "FailingTestMonitor";
+    _noopMonitorAPI.createEditedReport = noopStitchReport;
+    monitortest_addPlugin(&_noopMonitorAPI);
+    status = KSCrashReportReadStatusStitchFailed;
+    raw = kscrs_readReport(reportID.UTF8String, &_storeConfig, &status);
+    XCTAssertTrue(raw != NULL);
+    free(raw);
+    XCTAssertEqual(status, KSCrashReportReadStatusOK);
+}
+
+- (NSString *)storeIndexPath
+{
+    return [@(_storeConfig.reportsPath) stringByAppendingPathComponent:@"store-index.json"];
+}
+
+- (NSDictionary *)storeIndex
+{
+    NSData *data = [NSData dataWithContentsOfFile:[self storeIndexPath]];
+    return data == nil ? nil : [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+}
+
+- (NSString *)addFailingMonitorAndAReportForIt
+{
+    _failingMonitorAPI.monitorId = "FailingTestMonitor";
+    _failingMonitorAPI.createEditedReport = failingStitchReport;
+    monitortest_addPlugin(&_failingMonitorAPI);
+    NSString *reportID = [self writeReportWithRunId:[[NSUUID UUID] UUIDString]];
+    [self writeReportSidecar:@"FailingTestMonitor" reportID:reportID contents:@"data"];
+    return reportID;
+}
+
+- (KSCrashReportReadStatus)readStatusOfReport:(NSString *)reportID
+{
+    KSCrashReportReadStatus status = KSCrashReportReadStatusUnreadable;
+    char *raw = kscrs_readReport(reportID.UTF8String, &_storeConfig, &status);
+    XCTAssertEqual(raw != NULL, status == KSCrashReportReadStatusOK);
+    free(raw);
+    return status;
+}
+
+- (void)testAReportWhoseStitchKeepsFailingIsSentOnItsLastTry
+{
+    [self prepareStore:@"testStitchAttemptsRunOut"];
+    NSString *reportID = [self addFailingMonitorAndAReportForIt];
+
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusStitchFailed);
+    XCTAssertEqualObjects([self storeIndex][@"stitch_attempts"][reportID], @1);
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusStitchFailed);
+    XCTAssertEqualObjects([self storeIndex][@"stitch_attempts"][reportID], @2);
+
+    // The third read is the last try: the report is handed out without the failing
+    // monitor's data.
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusOK);
+    XCTAssertEqualObjects([self storeIndex][@"stitch_attempts"][reportID], @3);
+
+    // A send that keeps the report anyway (offline, say) does not give it its tries back:
+    // every later read hands it out at once.
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusOK);
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusOK);
+    XCTAssertEqualObjects([self storeIndex][@"stitch_attempts"][reportID], @3);
+}
+
+- (void)testOneAllowedAttemptSendsTheReportOnTheFirstFailure
+{
+    [self prepareStore:@"testOneStitchAttempt"];
+    _storeConfig.maxStitchAttempts = 1;
+    NSString *reportID = [self addFailingMonitorAndAReportForIt];
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusOK);
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusOK);
+}
+
+- (void)testACountOutOfRangeInTheIndexIsClamped
+{
+    [self prepareStore:@"testStitchAttemptsClamped"];
+    NSString *reportID = [self addFailingMonitorAndAReportForIt];
+
+    // A count only another writer could store: counting one more must not wrap to a negative
+    // number and hand the report its tries again.
+    NSString *index = [NSString stringWithFormat:@"{\"stitch_attempts\":{\"%@\":2147483647}}", reportID];
+    XCTAssertTrue([index writeToFile:[self storeIndexPath] atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusOK);
+    XCTAssertEqualObjects([self storeIndex][@"stitch_attempts"][reportID], @3);
+
+    index = [NSString stringWithFormat:@"{\"stitch_attempts\":{\"%@\":-5}}", reportID];
+    XCTAssertTrue([index writeToFile:[self storeIndexPath] atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusStitchFailed);
+    XCTAssertEqualObjects([self storeIndex][@"stitch_attempts"][reportID], @1);
+}
+
+- (void)testAReportThatStitchesIsForgottenByTheIndex
+{
+    [self prepareStore:@"testStitchAttemptsForgotten"];
+    NSString *reportID = [self addFailingMonitorAndAReportForIt];
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusStitchFailed);
+    XCTAssertNotNil([self storeIndex][@"stitch_attempts"][reportID]);
+
+    monitortest_remove("FailingTestMonitor");
+    _noopMonitorAPI.monitorId = "FailingTestMonitor";
+    _noopMonitorAPI.createEditedReport = noopStitchReport;
+    monitortest_addPlugin(&_noopMonitorAPI);
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusOK);
+    XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:[self storeIndexPath]]);
+}
+
+- (void)testTheSweepDropsTheIndexEntryOfAReportThatIsGone
+{
+    [self prepareStore:@"testStitchAttemptsSwept"];
+    NSString *reportID = [self addFailingMonitorAndAReportForIt];
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusStitchFailed);
+    XCTAssertTrue(kscrs_deleteReportWithID(reportID.UTF8String, &_storeConfig));
+    XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:[self storeIndexPath]]);
+
+    kscrs_reclaimAbandonedFiles(&_storeConfig);
+    XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:[self storeIndexPath]]);
+}
+
+- (void)testTheIndexIsNotAReport
+{
+    [self prepareStore:@"testStoreIndexIsNotAReport"];
+    NSString *reportID = [self addFailingMonitorAndAReportForIt];
+    XCTAssertEqual([self readStatusOfReport:reportID], KSCrashReportReadStatusStitchFailed);
+    XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:[self storeIndexPath]]);
+    XCTAssertEqual(kscrs_getReportCount(&_storeConfig), 1);
+
+    // The sweeps leave it alone while the report it counts is still there.
+    kscrs_reclaimAbandonedFiles(&_storeConfig);
+    XCTAssertEqualObjects([self storeIndex][@"stitch_attempts"][reportID], @1);
+}
+
+- (void)testReadDeliversWhenAMonitorReturnsNullInTheFinalPass
+{
+    // With no sidecar of its own, the failing monitor is reached only by the
+    // final pass, where NULL is nothing to add: the report reads.
+    [self prepareStore:@"testReadFinalPassNull"];
+    _failingMonitorAPI.monitorId = "FailingTestMonitor";
+    _failingMonitorAPI.createEditedReport = failingStitchReport;
+    monitortest_addPlugin(&_failingMonitorAPI);
+
+    NSString *reportID = [self writeReportWithRunId:[[NSUUID UUID] UUIDString]];
+    KSCrashReportReadStatus status = KSCrashReportReadStatusStitchFailed;
+    char *raw = kscrs_readReport(reportID.UTF8String, &_storeConfig, &status);
+    XCTAssertTrue(raw != NULL);
+    free(raw);
+    XCTAssertEqual(status, KSCrashReportReadStatusOK);
 }
 
 @end

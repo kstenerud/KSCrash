@@ -29,76 +29,57 @@
 
 #import "KSCrashAppTransitionState.h"
 #import "KSCrashReportFields.h"
+#import "KSCrashStitch.h"
 
 #import <Foundation/Foundation.h>
 
-#import "KSLogger.h"
-
-CFDictionaryRef kscm_lifecycle_createStitchedReport(CFDictionaryRef reportDict, const char *sidecarPath,
-                                                    KSCrashSidecarScope scope, __unused void *context)
+// session_id is added at stitch time, never at crash time, from the run's .sessions log rather
+// than its sidecar, so a run whose sidecar is gone or corrupt still gets it. Absent when the run
+// recorded no session.
+static CFDictionaryRef stitchSessionID(CFDictionaryRef reportDict)
 {
-    if (reportDict == NULL) {
-        return NULL;
+    id reportVal = ((__bridge NSDictionary *)reportDict)[KSCrashField_Report];
+    id storedRunID = [reportVal isKindOfClass:[NSDictionary class]] ? reportVal[KSCrashField_RunID] : nil;
+    NSString *runID = [storedRunID isKindOfClass:[NSString class]] ? storedRunID : nil;
+    char sessionID[KSID_SIZE] = "";
+    if (!kslifecycle_copyLastSessionIDForRunID(runID.UTF8String, sessionID, sizeof(sessionID))) {
+        CFRetain(reportDict);
+        return reportDict;
+    }
+    NSMutableDictionary *dict = [(__bridge NSDictionary *)reportDict mutableCopy];
+    ksstitch_object(dict, KSCrashField_Report)[KSCrashField_SessionID] = @(sessionID);
+    return (__bridge_retained CFDictionaryRef)dict;
+}
+
+CFDictionaryRef kscm_lifecycle_createEditedReport(CFDictionaryRef reportDict, const char *sidecarPath,
+                                                  KSCrashSidecarScope scope, __unused void *context)
+{
+    if (reportDict != NULL && scope == KSCrashSidecarScopeFinal) {
+        return stitchSessionID(reportDict);
     }
 
-    if (scope == KSCrashSidecarScopeRun) {
-        if (sidecarPath == NULL) {
-            return NULL;
-        }
-        KSCrash_LifecycleData lc = {};
-        if (!kslifecycle_readData(sidecarPath, &lc)) {
-            KSLOG_ERROR(@"Failed to read lifecycle sidecar at %s", sidecarPath);
-            CFRetain(reportDict);
-            return reportDict;
-        }
-        NSMutableDictionary *dict = [(__bridge NSDictionary *)reportDict mutableCopy];
-
-        // Navigate to or create report.system
-        NSMutableDictionary *systemDict;
-        id systemVal = dict[KSCrashField_System];
-        if ([systemVal isKindOfClass:[NSDictionary class]]) {
-            systemDict = [systemVal mutableCopy];
-        } else {
-            systemDict = [NSMutableDictionary dictionary];
-        }
-
-        // Build application_stats from the sidecar struct
-        NSMutableDictionary *statsDict = [NSMutableDictionary dictionary];
-        statsDict[KSCrashField_AppActive] = @((BOOL)lc.applicationIsActive);
-        statsDict[KSCrashField_AppInFG] = @((BOOL)lc.applicationIsInForeground);
-        statsDict[KSCrashField_LaunchesSinceCrash] = @(lc.launchesSinceLastCrash);
-        statsDict[KSCrashField_SessionsSinceCrash] = @(lc.sessionsSinceLastCrash);
-        statsDict[KSCrashField_ActiveTimeSinceCrash] = @(kslifecycle_nsToSeconds(lc.activeDurationSinceLastCrashNs));
-        statsDict[KSCrashField_BGTimeSinceCrash] = @(kslifecycle_nsToSeconds(lc.backgroundDurationSinceLastCrashNs));
-        statsDict[KSCrashField_SessionsSinceLaunch] = @(lc.sessionsSinceLaunch);
-        statsDict[KSCrashField_ActiveTimeSinceLaunch] = @(kslifecycle_nsToSeconds(lc.activeDurationSinceLaunchNs));
-        statsDict[KSCrashField_BGTimeSinceLaunch] = @(kslifecycle_nsToSeconds(lc.backgroundDurationSinceLaunchNs));
-        statsDict[KSCrashField_AppTransitionState] =
-            @(ksapp_transitionStateToString((KSCrashAppTransitionState)lc.transitionState));
-        statsDict[KSCrashField_UserPerceptible] = @((BOOL)lc.userPerceptible);
-        statsDict[KSCrashField_TaskRole] = @(kstaskrole_toString(lc.taskRole));
-
-        systemDict[KSCrashField_AppStats] = statsDict;
-        dict[KSCrashField_System] = systemDict;
-        return (__bridge_retained CFDictionaryRef)dict;
-    }
-
-    if (scope == KSCrashSidecarScopeFinal) {
-        // session_id is added at stitch time, never at crash time; absent when the
-        // run recorded no session.
-        id reportVal = ((__bridge NSDictionary *)reportDict)[KSCrashField_Report];
-        id storedRunID = [reportVal isKindOfClass:[NSDictionary class]] ? reportVal[KSCrashField_RunID] : nil;
-        NSString *runID = [storedRunID isKindOfClass:[NSString class]] ? storedRunID : nil;
-        char sessionID[KSID_SIZE] = "";
-        if (kslifecycle_copyLastSessionIDForRunID(runID.UTF8String, sessionID, sizeof(sessionID))) {
-            NSMutableDictionary *dict = [(__bridge NSDictionary *)reportDict mutableCopy];
-            NSMutableDictionary *reportSection = [reportVal mutableCopy];
-            reportSection[KSCrashField_SessionID] = @(sessionID);
-            dict[KSCrashField_Report] = reportSection;
-            return (__bridge_retained CFDictionaryRef)dict;
-        }
-    }
-
-    CFRetain(reportDict);
-    return reportDict;
+    __block KSCrash_LifecycleData lc = {};
+    NSDictionary *stitched = ksstitch_stitchedReport(
+        (__bridge NSDictionary *)reportDict, sidecarPath, scope, KSCrashSidecarScopeRun,
+        ^(const char *path) {
+            return kssidecar_readLifecycle(path, &lc);
+        },
+        ^(NSMutableDictionary *report) {
+            NSMutableDictionary *stats = [NSMutableDictionary dictionary];
+            stats[KSCrashField_AppActive] = @((BOOL)lc.applicationIsActive);
+            stats[KSCrashField_AppInFG] = @((BOOL)lc.applicationIsInForeground);
+            stats[KSCrashField_LaunchesSinceCrash] = @(lc.launchesSinceLastCrash);
+            stats[KSCrashField_SessionsSinceCrash] = @(lc.sessionsSinceLastCrash);
+            stats[KSCrashField_ActiveTimeSinceCrash] = @(kslifecycle_nsToSeconds(lc.activeDurationSinceLastCrashNs));
+            stats[KSCrashField_BGTimeSinceCrash] = @(kslifecycle_nsToSeconds(lc.backgroundDurationSinceLastCrashNs));
+            stats[KSCrashField_SessionsSinceLaunch] = @(lc.sessionsSinceLaunch);
+            stats[KSCrashField_ActiveTimeSinceLaunch] = @(kslifecycle_nsToSeconds(lc.activeDurationSinceLaunchNs));
+            stats[KSCrashField_BGTimeSinceLaunch] = @(kslifecycle_nsToSeconds(lc.backgroundDurationSinceLaunchNs));
+            stats[KSCrashField_AppTransitionState] =
+                @(ksapp_transitionStateToString((KSCrashAppTransitionState)lc.transitionState));
+            stats[KSCrashField_UserPerceptible] = @((BOOL)lc.userPerceptible);
+            stats[KSCrashField_TaskRole] = @(kstaskrole_toString(lc.taskRole));
+            ksstitch_object(report, KSCrashField_System)[KSCrashField_AppStats] = stats;
+        });
+    return (__bridge_retained CFDictionaryRef)stitched;
 }

@@ -30,98 +30,83 @@ import KSCrashReportModel
 
 extension CrashReportExtensionMonitor {
 
-    /// The app-side half of corpse reporting: in the final stitch pass (no sidecar), replace
-    /// the run-cached values the sidecar stitches wrote with the corpse's at-death data, read
-    /// from the report's own embedded snapshot. Key by key, never wholesale; keys the corpse
-    /// has no equivalent for (memory_pressure, memory_level) stay as stitched. A corpse that died
-    /// of an uncaught Objective-C or C++ exception is typed the way an in-process report of the
-    /// same crash is.
-    public func stitchedReport(_ report: [String: Any], sidecarURL: URL?, scope: SidecarScope) throws -> [String: Any] {
-        guard scope == .final,
-            let crash = report["crash"] as? [String: Any],
-            var error = crash["error"] as? [String: Any],
-            let section = error[Self.id] as? [String: Any]
-        else { return report }
-        guard let snapshot = section["snapshot"] as? [String: Any] else {
+    /// In the final pass, completes a corpse report from the snapshot it carries: the values the
+    /// corpse knew at death replace the ones stitched from its run, and a corpse that died of an
+    /// uncaught Objective-C or C++ exception is typed the way an in-process report of the same
+    /// crash is.
+    public func editReport(_ report: inout ReportPatch, _ context: StitchContext) throws {
+        // Key by key, never wholesale: keys the corpse has no equivalent for (memory_pressure,
+        // memory_level) stay as stitched.
+        guard context.scope == .final, case .object(let scratch)? = try? report.value(Self.scratchSection) else {
+            return
+        }
+        if let snapshot = scratch["snapshot"], case .object = snapshot {
+            // The snapshot describes the crashed process, not the error: the edits below read it
+            // to fill in system, process and termination facts, so it belongs at the report's
+            // root rather than nested in the error the way a monitor's own section is written.
+            // It moves first and whatever follows, so a snapshot no edit can read is still kept.
+            try report.set(snapshot, at: Self.rootSection)
+            report.remove(Self.scratchSection)
+            if let corpse = try? report.value(ReportPatch.Section<CorpseSnapshot>(Self.rootKey)) {
+                Self.overlay(corpse, on: &report)
+            }
+        } else {
             // A snapshot-less capture: the writer still emitted the (empty) scratch section.
             // Cleanup belongs at read time, so sweep it here rather than special-case the
             // crash-time writer.
-            guard section.isEmpty else { return report }
-            error[Self.id] = nil
-            var result = report
-            var mutableCrash = crash
-            Self.classifyLanguageException(in: report, error: &error, crash: &mutableCrash)
-            mutableCrash["error"] = error
-            result["crash"] = mutableCrash
-            return result
+            guard scratch.isEmpty else { return }
+            report.remove(Self.scratchSection)
         }
+        Self.classifyLanguageException(in: &report)
+    }
 
-        var result = report
+    /// The monitor's private scratch section, where the crash-time writer puts the snapshot.
+    private static var scratchSection: ReportPatch.Section<MetadataValue> { .init("crash", "error", id) }
 
-        var system = (report["system"] as? [String: Any]) ?? [:]
-        var appMemory = (system["app_memory"] as? [String: Any]) ?? [:]
-        // The Resource sidecar's footprint is its last periodic sample; kcdata's rusage carries
-        // the value at death.
-        if let footprint = (snapshot["rusage"] as? [String: Any])?["physFootprint"] {
-            appMemory["memory_footprint"] = footprint
-        }
-        // -1 means the kernel did not report a limit.
-        if let remaining = (snapshot["vmInfo"] as? [String: Any])?["limitBytesRemaining"] as? Int64, remaining >= 0 {
-            appMemory["memory_remaining"] = remaining
-        }
-        if !appMemory.isEmpty {
-            system["app_memory"] = appMemory
-        }
-        var appStats = (system["application_stats"] as? [String: Any]) ?? [:]
-        if let taskRole = snapshot["taskRole"] as? String {
-            appStats["task_role"] = taskRole
-        }
-        if !appStats.isEmpty {
-            system["application_stats"] = appStats
-        }
-        if !system.isEmpty {
-            result["system"] = system
-        }
+    private static var rootSection: ReportPatch.Section<MetadataValue> { .init(rootKey) }
 
+    /// Each edit stands on its own: a section that does not decode is left as it was stitched,
+    /// and the others still go in.
+    private static func overlay(_ snapshot: CorpseSnapshot, on report: inout ReportPatch) {
+        try? report.update(.appMemory) { memory in
+            // The Resource sidecar's footprint is its last periodic sample; kcdata's rusage
+            // carries the value at death.
+            if let footprint = snapshot.rusage?.physFootprint {
+                memory.memoryFootprint = footprint
+            }
+            // -1 means the kernel did not report a limit.
+            if let remaining = snapshot.vmInfo?.limitBytesRemaining, remaining >= 0 {
+                memory.memoryRemaining = UInt64(remaining)
+            }
+        }
+        if let taskRole = snapshot.taskRole {
+            try? report.update(.applicationStats) { $0.taskRole = taskRole }
+        }
         // kcdata's exit reason knows the namespace and flags; the writer's version carries only
         // a code.
-        if let exitReason = (snapshot["crashInfo"] as? [String: Any])?["exitReason"] as? [String: Any] {
-            var reason: [String: Any] = [:]
-            reason["namespace"] = exitReason["namespace"]
-            reason["code"] = exitReason["code"]
-            if let flags = exitReason["flags"] {
-                reason["flags"] = flags
-            }
-            error["exit_reason"] = reason
-
-            // The same wire values the synthetic reports carry (Termination's strings,
-            // MetricKit's enums), so one death reads the same across every narrative.
-            // Only namespaces with a certain mapping; anything else stays untagged.
-            if let namespace = exitReason["namespace"] as? UInt32 {
-                switch ExitReasonNamespace(rawValue: namespace) {
+        if let exitReason = snapshot.crashInfo?.exitReason {
+            try? report.update(.crashError) { error in
+                error.exitReason = ExitReasonInfo(
+                    code: exitReason.code.rawValue, namespace: exitReason.namespace, flags: exitReason.flags)
+                // The same wire values the synthetic reports carry (Termination's strings,
+                // MetricKit's enums), so one death reads the same across every narrative.
+                // Only namespaces with a certain mapping; anything else stays untagged.
+                switch exitReason.namespace {
                 case .OS_REASON_JETSAM:
-                    error["termination_reason"] = TerminationReason.memoryLimit.rawValue
-                    error["subtype"] = CrashErrorSubtype.memoryException.rawValue
+                    error.terminationReason = .memoryLimit
+                    error.subtype = .memoryException
                 case .OS_REASON_WATCHDOG:
-                    error["termination_reason"] = TerminationReason.hang.rawValue
+                    error.terminationReason = .hang
                 default:
                     break
                 }
             }
         }
+    }
 
-        // The snapshot describes the crashed process, not the error: the stitches above read it
-        // to fill in system, process and termination facts, so it belongs at the report's root
-        // rather than nested in the error the way a monitor's own section is written.
-        error[Self.id] = nil
-        result[Self.rootKey] = snapshot
-
-        var mutableCrash = crash
-        Self.classifyLanguageException(in: report, error: &error, crash: &mutableCrash)
-        mutableCrash["error"] = error
-        result["crash"] = mutableCrash
-
-        return result
+    /// The signal number, all the classification needs of the signal section.
+    private struct SignalNumber: Decodable {
+        var signal: Int?
     }
 
     /// Gives a corpse that died of an uncaught language exception the type an in-process report of
@@ -133,29 +118,31 @@ extension CrashReportExtensionMonitor {
     /// Only a corpse that died of SIGABRT is read. An uncaught exception ends the process through
     /// abort(), but CoreFoundation writes its message before calling the app's own handler, so a
     /// handler that keeps the process alive leaves the message behind for whatever kills it later.
-    static func classifyLanguageException(
-        in report: [String: Any], error: inout [String: Any], crash: inout [String: Any]
-    ) {
-        guard ((error["signal"] as? [String: Any])?["signal"] as? Int) == Int(SIGABRT),
-            let images = report["binary_images"] as? [[String: Any]],
-            let exception = CorpseLanguageException.read(fromBinaryImages: images)
+    static func classifyLanguageException(in report: inout ReportPatch) {
+        let signal = ReportPatch.Section<SignalNumber>("crash", "error", "signal")
+        let images = ReportPatch.Section<[CorpseLanguageException.ImageMessage]>("binary_images")
+        guard (try? report.value(signal))?.signal == Int(SIGABRT),
+            let images = try? report.value(images),
+            let exception = CorpseLanguageException.read(fromImages: images)
         else { return }
         switch exception {
         case .objC(let name, let reason, let throwAddresses):
-            error["type"] = "nsexception"
-            error["nsexception"] = ["name": name]
-            error["reason"] = reason
+            try? report.update(.crashError) { error in
+                error.type = .nsexception
+                error.nsexception = ExceptionInfo(name: name)
+                error.reason = reason
+            }
             if !throwAddresses.isEmpty {
-                crash["last_exception_backtrace"] = [
-                    "contents": throwAddresses.map { ["instruction_addr": $0] },
-                    "skipped": 0,
-                ]
+                let backtrace = Backtrace(contents: throwAddresses.map { StackFrame(instructionAddr: $0) }, skipped: 0)
+                try? report.set(backtrace, at: .init("crash", "last_exception_backtrace"))
             }
         case .cpp(let name, let reason):
-            error["type"] = "cpp_exception"
-            // An empty object for a bare std::terminate(), as in-process writes it.
-            error["cpp_exception"] = name.map { ["name": $0] } ?? [String: Any]()
-            error["reason"] = reason
+            try? report.update(.crashError) { error in
+                error.type = .cppException
+                // An empty object for a bare std::terminate(), as in-process writes it.
+                error.cppException = CppExceptionInfo(name: name)
+                error.reason = reason
+            }
         }
     }
 }

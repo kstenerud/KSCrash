@@ -47,6 +47,15 @@ final class CrashReportExtensionMonitor_Tests: XCTestCase {
     /// pipeline at install, with its host) must be shared by every test. This is the real
     /// extension flow: a corpse-reporting install into the process's own report area.
     private static var monitor: CrashReportExtensionMonitor { CorpseReporting.bridge.monitor }
+
+    /// The report as the monitor's stitch edits it, called through its C table the way the store
+    /// calls it.
+    private static func stitchedReport(_ report: [String: Any], scope: SidecarScope) throws -> [String: Any] {
+        let api = CorpseReporting.bridge.api.pointee
+        let edited = try XCTUnwrap(api.createEditedReport, "the monitor edits reports")(
+            report as CFDictionary, nil, scope, api.context)
+        return try XCTUnwrap(edited?.takeRetainedValue() as? [String: Any])
+    }
     private static let area = CorpseReportingConfiguration(
         namespace: "CorpseTests",
         container: .url(URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)))
@@ -648,7 +657,7 @@ extension CrashReportExtensionMonitor_Tests {
             "crash": ["error": ["type": "mach", "corpse": ["snapshot": snapshotDict]]],
         ]
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let system = try XCTUnwrap(stitched["system"] as? [String: Any])
         let appMemory = try XCTUnwrap(system["app_memory"] as? [String: Any])
@@ -670,6 +679,29 @@ extension CrashReportExtensionMonitor_Tests {
         XCTAssertEqual(error["subtype"] as? String, "memory_exception")
     }
 
+    func testASectionThatDoesNotDecodeIsLeftAsStitchedAndTheOtherEditsStillGoIn() throws {
+        var snapshot = CorpseSnapshot(images: [])
+        snapshot.rusage = CorpseSnapshot.Rusage(physFootprint: 999)
+        snapshot.crashInfo = CorpseSnapshot.CrashInfo(exceptionCode: 0, exceptionSubcode: 0)
+        snapshot.crashInfo?.exitReason = CorpseSnapshot.CrashInfo.ExitReason(
+            namespace: .OS_REASON_WATCHDOG, code: ExitReasonCode(rawValue: 0x8BAD_F00D))
+        let encoded = try JSONEncoder().encode(snapshot.forEmbedding())
+        let snapshotDict = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let report: [String: Any] = [
+            "system": ["app_memory": ["memory_footprint": "not a number"]],
+            "crash": ["error": ["type": "mach", "corpse": ["snapshot": snapshotDict]]],
+        ]
+
+        let stitched = try Self.stitchedReport(report, scope: .final)
+
+        let appMemory = (stitched["system"] as? [String: Any])?["app_memory"] as? [String: Any]
+        XCTAssertEqual(appMemory?["memory_footprint"] as? String, "not a number")
+        let error = try XCTUnwrap((stitched["crash"] as? [String: Any])?["error"] as? [String: Any])
+        XCTAssertEqual(error["termination_reason"] as? String, "hang")
+        XCTAssertNotNil(stitched["corpse"])
+        XCTAssertNil(error["corpse"])
+    }
+
     func testFinalStitchTagsWatchdogKillsAsHangs() throws {
         var snapshot = CorpseSnapshot(images: [])
         snapshot.crashInfo = CorpseSnapshot.CrashInfo(exceptionCode: 0, exceptionSubcode: 0)
@@ -682,7 +714,7 @@ extension CrashReportExtensionMonitor_Tests {
             "crash": ["error": ["type": "mach", "corpse": ["snapshot": snapshotDict]]]
         ]
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let error = try XCTUnwrap((stitched["crash"] as? [String: Any])?["error"] as? [String: Any])
         XCTAssertEqual(error["termination_reason"] as? String, "hang", "the same wire value the fakes use")
@@ -701,7 +733,7 @@ extension CrashReportExtensionMonitor_Tests {
             "crash": ["error": ["type": "mach", "corpse": ["snapshot": snapshotDict]]]
         ]
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let error = try XCTUnwrap((stitched["crash"] as? [String: Any])?["error"] as? [String: Any])
         XCTAssertNil(error["termination_reason"], "no guess for namespaces without a certain mapping")
@@ -719,7 +751,7 @@ extension CrashReportExtensionMonitor_Tests {
             "crash": ["error": ["type": "mach", "corpse": ["snapshot": snapshotDict]]]
         ]
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         XCTAssertEqual(stitched["corpse"] as? NSDictionary, snapshotDict as NSDictionary)
         let error = try XCTUnwrap((stitched["crash"] as? [String: Any])?["error"] as? [String: Any])
@@ -729,13 +761,13 @@ extension CrashReportExtensionMonitor_Tests {
 
     func testStitchIgnoresNonFinalScopes() throws {
         let report: [String: Any] = ["a": 1]
-        let out = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .run)
+        let out = try Self.stitchedReport(report, scope: .run)
         XCTAssertEqual(out as NSDictionary, report as NSDictionary)
     }
 
     func testFinalStitchWithoutSnapshotSectionIsUntouched() throws {
         let report: [String: Any] = ["crash": ["error": ["type": "mach"]]]
-        let out = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let out = try Self.stitchedReport(report, scope: .final)
         XCTAssertEqual(out as NSDictionary, report as NSDictionary)
     }
 
@@ -773,7 +805,7 @@ extension CrashReportExtensionMonitor_Tests {
                 (CorpseLanguageExceptionTests.cxxABIPath, "terminating due to uncaught exception of type NSException"),
             ]))
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let crash = try XCTUnwrap(stitched["crash"] as? [String: Any])
         let error = try XCTUnwrap(crash["error"] as? [String: Any])
@@ -804,7 +836,7 @@ extension CrashReportExtensionMonitor_Tests {
                 ),
             ]))
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let crash = try XCTUnwrap(stitched["crash"] as? [String: Any])
         let error = try XCTUnwrap(crash["error"] as? [String: Any])
@@ -818,7 +850,7 @@ extension CrashReportExtensionMonitor_Tests {
         let report = try corpseReport(
             images: CorpseLanguageExceptionTests.images([(CorpseLanguageExceptionTests.libcPath, "abort() called")]))
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let error = try XCTUnwrap((stitched["crash"] as? [String: Any])?["error"] as? [String: Any])
         XCTAssertEqual(error["type"] as? String, "mach")
@@ -833,7 +865,7 @@ extension CrashReportExtensionMonitor_Tests {
                 (CorpseLanguageExceptionTests.cxxABIPath, "terminating due to uncaught exception of type int")
             ]), withSnapshot: false)
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let error = try XCTUnwrap((stitched["crash"] as? [String: Any])?["error"] as? [String: Any])
         XCTAssertEqual(error["type"] as? String, "cpp_exception")
@@ -845,7 +877,7 @@ extension CrashReportExtensionMonitor_Tests {
         let report = try corpseReport(
             images: CorpseLanguageExceptionTests.images([(CorpseLanguageExceptionTests.cxxABIPath, "terminating")]))
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let error = try XCTUnwrap((stitched["crash"] as? [String: Any])?["error"] as? [String: Any])
         XCTAssertEqual(error["type"] as? String, "cpp_exception")
@@ -861,7 +893,7 @@ extension CrashReportExtensionMonitor_Tests {
             namespace: .OS_REASON_JETSAM, code: ExitReasonCode(rawValue: 10))
         let report = try corpseReport(images: Self.uncaughtNSExceptionImages, snapshot: snapshot, signal: nil)
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let crash = try XCTUnwrap(stitched["crash"] as? [String: Any])
         let error = try XCTUnwrap(crash["error"] as? [String: Any])
@@ -876,7 +908,7 @@ extension CrashReportExtensionMonitor_Tests {
         let report = try corpseReport(
             images: Self.uncaughtNSExceptionImages, signal: ["signal": 11, "name": "SIGSEGV", "code": 0])
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         let error = try XCTUnwrap((stitched["crash"] as? [String: Any])?["error"] as? [String: Any])
         XCTAssertEqual(error["type"] as? String, "mach")
@@ -890,7 +922,7 @@ extension CrashReportExtensionMonitor_Tests {
             "crash": ["error": ["type": "signal", "signal": ["signal": 6, "name": "SIGABRT", "code": 0]]],
         ]
 
-        let stitched = try Self.monitor.stitchedReport(report, sidecarURL: nil, scope: .final)
+        let stitched = try Self.stitchedReport(report, scope: .final)
 
         XCTAssertEqual(stitched as NSDictionary, report as NSDictionary)
     }

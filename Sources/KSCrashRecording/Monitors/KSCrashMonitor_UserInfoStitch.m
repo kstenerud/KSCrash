@@ -29,6 +29,7 @@
 #import "KSKeyValueStore.h"
 
 #import "KSCrashReportFields.h"
+#import "KSCrashStitch.h"
 
 #import <Foundation/Foundation.h>
 #include <string.h>
@@ -121,92 +122,6 @@ static void onDate(const char *key, uint16_t keyLen, int64_t nanosecondsSince197
     }
 }
 
-/** Whether the bytes carry an escaped NUL.
- *
- *  JSON can only express a NUL as a `\\u0000` escape, and the C codec this
- *  stitch runs on builds NUL-terminated C strings, so a string carrying one
- *  keeps only its prefix here, and two member names differing only past a NUL
- *  collapse into one. Foundation, which the live getter and the run summary
- *  read with, keeps the whole thing. Neither reader can be talked out of its
- *  own string handling, so the record is absence to both rather than a value
- *  they read differently.
- */
-static bool containsEscapedNUL(const char *json, uint16_t length)
-{
-    for (uint16_t i = 0; i < length; i++) {
-        if (json[i] != '\\') {
-            continue;
-        }
-        uint16_t run = 0;
-        while ((uint32_t)i + run < length && json[i + run] == '\\') {
-            run++;
-        }
-        // An even run is that many literal backslashes and escapes nothing; an
-        // odd one ends in an escape, so the `u0000` after it is a real NUL.
-        if ((run & 1) && (uint32_t)i + run + 5 <= length && json[i + run] == 'u' &&
-            strncmp(json + i + run + 1, "0000", 4) == 0) {
-            return true;
-        }
-        i = (uint16_t)(i + run - 1);
-    }
-    return false;
-}
-
-/** The value as the report should carry it, or nil when the whole record has
- *  to read as absence.
- *
- *  Nulls are dropped here rather than by the decoder's ignore-null options,
- *  which drop a member before its name is recorded: a duplicate name whose
- *  first occurrence was null then escaped the first-wins rule, and the report
- *  kept a member the run summary dropped. Foundation decodes the document
- *  whole and resolves nulls afterwards; this is the same order.
- *
- *  A non-finite number rejects the record instead of just that member. The C
- *  decoder turns an out-of-range token such as `1e999` into an infinity, and
- *  re-encoding writes `1e999` straight back into the report, which the strict
- *  reader on the other side then rejects whole. Foundation refuses those bytes
- *  outright, so absence is what every other reader of the record already says.
- */
-static id cleanedForReport(id value)
-{
-    if ([value isKindOfClass:[NSNumber class]]) {
-        if (CFNumberIsFloatType((__bridge CFNumberRef)value) && !isfinite([value doubleValue])) {
-            return nil;
-        }
-        return value;
-    }
-    if ([value isKindOfClass:[NSArray class]]) {
-        NSMutableArray *cleaned = [NSMutableArray arrayWithCapacity:[(NSArray *)value count]];
-        for (id element in value) {
-            if ([element isKindOfClass:[NSNull class]]) {
-                continue;
-            }
-            id cleanedElement = cleanedForReport(element);
-            if (cleanedElement == nil) {
-                return nil;
-            }
-            [cleaned addObject:cleanedElement];
-        }
-        return cleaned;
-    }
-    if ([value isKindOfClass:[NSDictionary class]]) {
-        NSMutableDictionary *cleaned = [NSMutableDictionary dictionaryWithCapacity:[(NSDictionary *)value count]];
-        for (NSString *name in value) {
-            id member = [(NSDictionary *)value objectForKey:name];
-            if ([member isKindOfClass:[NSNull class]]) {
-                continue;
-            }
-            id cleanedMember = cleanedForReport(member);
-            if (cleanedMember == nil) {
-                return nil;
-            }
-            [cleaned setObject:cleanedMember forKey:name];
-        }
-        return cleaned;
-    }
-    return value;
-}
-
 static void onJSON(const char *key, uint16_t keyLen, const char *json, uint16_t jsonLen, void *ctx)
 {
     NSMutableDictionary *dict = (__bridge NSMutableDictionary *)ctx;
@@ -214,28 +129,15 @@ static void onJSON(const char *key, uint16_t keyLen, const char *json, uint16_t 
     if (nsKey == nil) {
         return;
     }
-    if (json == NULL || containsEscapedNUL(json, jsonLen)) {
-        resolveToAbsence(dict, nsKey);
-        return;
-    }
-    // The store does not validate JSON, so undecodable bytes (a torn or
+    // The store does not validate JSON, so bytes that do not decode (a torn or
     // foreign record) are absence, never a delivery failure; so is anything
-    // but a container, the only JSON values.
-    // FailOnUnrepresentableString because the whole record is one value: the
-    // live getter and the run-summary stitch read these bytes with Foundation,
-    // which rejects the document, so dropping just the bad member here would
-    // put a value in the report that every other reader calls absent.
-    NSData *data = [NSData dataWithBytesNoCopy:(void *)json length:jsonLen freeWhenDone:NO];
-    id value = [KSJSONCodec decode:data
-                           options:KSJSONDecodeOptionFailOnUnrepresentableString
-                        startDepth:KSKVS_VALUE_ENCODE_DEPTH
-                             error:nil];
-    id cleaned = nil;
-    if ([value isKindOfClass:[NSArray class]] || [value isKindOfClass:[NSDictionary class]]) {
-        cleaned = cleanedForReport(value);
-    }
-    if (cleaned != nil) {
-        dict[nsKey] = cleaned;
+    // but a container, the only JSON values. A bad member refuses the whole
+    // record: the live getter and the run-summary stitch read these bytes with
+    // Foundation, which rejects the document, so dropping just that member
+    // would put a value in the report every other reader calls absent.
+    id value = ksstitch_containerFromJSON(json, jsonLen, KSKVS_VALUE_ENCODE_DEPTH);
+    if (value != nil) {
+        dict[nsKey] = value;
     } else {
         resolveToAbsence(dict, nsKey);
     }
@@ -268,78 +170,48 @@ static void onUnknown(const char *key, uint16_t keyLen, __unused uint8_t type, v
 #pragma mark - Stitch -
 // ============================================================================
 
-CFDictionaryRef kscm_userinfo_createStitchedReport(CFDictionaryRef reportDict, const char *sidecarPath,
-                                                   KSCrashSidecarScope scope, __unused void *context)
+CFDictionaryRef kscm_userinfo_createEditedReport(CFDictionaryRef reportDict, const char *sidecarPath,
+                                                 KSCrashSidecarScope scope, __unused void *context)
 {
-    if (reportDict == NULL) {
-        return NULL;
-    }
-    if (scope != KSCrashSidecarScopeRun) {
-        // Not this monitor's scope (e.g. the final pass, which has no sidecar file).
-        CFRetain(reportDict);
-        return reportDict;
-    }
-    if (sidecarPath == NULL) {
-        return NULL;
-    }
-
-    // Read sidecar via KSKeyValueStore (validates magic, version).
-    KSKVSOpenStatus status = KSKVSOpenSuccess;
-    KSKeyValueStore *store = kskvs_create(sidecarPath, KSKVSModeRead, NULL, &status);
-    if (store == NULL) {
-        // NULL is the retry signal, and a file no later read could recover is
-        // not worth retrying: returning it for a corrupt sidecar (or one that
-        // went away between the directory scan and this open) stops
-        // finalization for good, stranding every report of the run while the
-        // same run's summary delivers. Only an environmental failure waits.
-        // Delivering without the metadata is what the run summary does with
-        // the same file.
-        if (status == KSKVSOpenFailure) {
-            return NULL;
-        }
-        CFRetain(reportDict);
-        return reportDict;
-    }
-
-    NSMutableDictionary *dict = [(__bridge NSDictionary *)reportDict mutableCopy];
-
-    // Start from the existing user section (if any).
-    NSMutableDictionary *userSection;
-    id existing = dict[KSCrashField_User];
-    if ([existing isKindOfClass:[NSDictionary class]]) {
-        userSection = [existing mutableCopy];
-    } else {
-        userSection = [NSMutableDictionary dictionary];
-    }
-    // Iterate sidecar directly into userSection: live values overwrite, tombstones remove.
-    KSKVSCallbacks callbacks = {
-        .onString = onString,
-        .onInt64 = onInt64,
-        .onUInt64 = onUInt64,
-        .onDouble = onDouble,
-        .onBool = onBool,
-        .onDate = onDate,
-        .onJSON = onJSON,
-        .onRemoved = onRemoved,
-        .onUnknown = onUnknown,
-    };
-    kskvs_iterate(store, &callbacks, (__bridge void *)userSection);
-    kskvs_destroy(store);
-
-    // If nothing changed, CFRetain and return the input (CF Create Rule).
-    // NULL is reserved for errors per the createStitchedReport contract.
-    bool noChange;
-    if ([existing isKindOfClass:[NSDictionary class]]) {
-        noChange = [userSection isEqualToDictionary:existing];
-    } else {
-        noChange = ([userSection count] == 0);
-    }
-    if (noChange) {
-        CFRetain(reportDict);
-        return reportDict;
-    }
-
-    dict[KSCrashField_User] = userSection;
-
-    return (__bridge_retained CFDictionaryRef)dict;
+    __block KSKeyValueStore *store = NULL;
+    NSDictionary *stitched = ksstitch_stitchedReport(
+        (__bridge NSDictionary *)reportDict, sidecarPath, scope, KSCrashSidecarScopeRun,
+        ^(const char *path) {
+            // Validates magic and version. Only an environmental failure is worth
+            // a retry; a corrupt sidecar, or one that went away between the
+            // directory scan and this open, delivers without the metadata, which
+            // is what the run summary does with the same file.
+            KSKVSOpenStatus status = KSKVSOpenSuccess;
+            store = kskvs_create(path, KSKVSModeRead, NULL, &status);
+            if (store != NULL) {
+                return KSCrashSidecarReadOK;
+            }
+            return status == KSKVSOpenFailure ? KSCrashSidecarReadFailure : KSCrashSidecarReadUnrecoverable;
+        },
+        ^(NSMutableDictionary *report) {
+            // Starts from the user section the crash-time writer left, if any: live
+            // values overwrite, removals remove.
+            id existing = report[KSCrashField_User];
+            NSMutableDictionary *user = [existing isKindOfClass:[NSDictionary class]]
+                                            ? [existing mutableCopy]
+                                            : [NSMutableDictionary dictionary];
+            KSKVSCallbacks callbacks = {
+                .onString = onString,
+                .onInt64 = onInt64,
+                .onUInt64 = onUInt64,
+                .onDouble = onDouble,
+                .onBool = onBool,
+                .onDate = onDate,
+                .onJSON = onJSON,
+                .onRemoved = onRemoved,
+                .onUnknown = onUnknown,
+            };
+            kskvs_iterate(store, &callbacks, (__bridge void *)user);
+            kskvs_destroy(store);
+            // A report with no user section gets one only when the sidecar put something in it.
+            if ([existing isKindOfClass:[NSDictionary class]] || user.count > 0) {
+                report[KSCrashField_User] = user;
+            }
+        });
+    return (__bridge_retained CFDictionaryRef)stitched;
 }

@@ -30,4 +30,8 @@ import Foundation
 public struct CppExceptionInfo: Codable, Sendable, Equatable {
     /// The C++ exception name (type).
     public var name: String?
+
+    public init(name: String? = nil) {
+        self.name = name
+    }
 }

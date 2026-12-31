@@ -1099,7 +1099,7 @@ import XCTest
             // report and no pass through the stitch loop.
             let bridge = MetricKitMonitor.plugin(.init())
             XCTAssertNil(bridge.api.pointee.writeInReportSection)
-            XCTAssertNil(bridge.api.pointee.createStitchedReport)
+            XCTAssertNil(bridge.api.pointee.createEditedReport)
         }
     }
 

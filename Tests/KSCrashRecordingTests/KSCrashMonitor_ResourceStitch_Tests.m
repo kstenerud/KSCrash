@@ -60,8 +60,8 @@ static NSString *writeResourceSidecar(NSString *dir, KSCrash_ResourceData data)
 static KSCrash_ResourceData makeValidResourceData(void)
 {
     KSCrash_ResourceData data = {};
-    data.magic = KSRESOURCE_MAGIC;
-    data.version = KSCrash_Resource_CurrentVersion;
+    data.header.magic = KSRESOURCE_MAGIC;
+    data.header.version = KSCrash_Resource_CurrentVersion;
     data.memoryPressure = 0;  // normal
     data.memoryLevel = 1;     // warn
     data.memoryHeadroom = 2;  // urgent
@@ -108,13 +108,13 @@ static KSCrash_ResourceData makeValidResourceData(void)
 
 - (void)testNullReportReturnsNull
 {
-    XCTAssertTrue(kscm_resource_createStitchedReport(NULL, "/tmp/fake", KSCrashSidecarScopeRun, NULL) == NULL);
+    XCTAssertTrue(kscm_resource_createEditedReport(NULL, "/tmp/fake", KSCrashSidecarScopeRun, NULL) == NULL);
 }
 
 - (void)testNullSidecarPathReturnsNull
 {
     XCTAssertTrue(
-        kscm_resource_createStitchedReport((__bridge CFDictionaryRef) @{}, NULL, KSCrashSidecarScopeRun, NULL) == NULL);
+        kscm_resource_createEditedReport((__bridge CFDictionaryRef) @{}, NULL, KSCrashSidecarScopeRun, NULL) == NULL);
 }
 
 - (void)testWrongScopeReturnsInputUnchanged
@@ -123,7 +123,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{ @"report" : @ {} };
     // Resource is run-scope only; report scope returns the input unchanged
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeReport, NULL);
     XCTAssertNotNil(result);
     XCTAssertEqualObjects(result, report);
@@ -138,10 +138,10 @@ static KSCrash_ResourceData makeValidResourceData(void)
 - (void)testBadMagicDeliversTheReportUnchanged
 {
     KSCrash_ResourceData data = makeValidResourceData();
-    data.magic = 0x12345678;
+    data.header.magic = 0x12345678;
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{ @"report" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -149,10 +149,10 @@ static KSCrash_ResourceData makeValidResourceData(void)
 - (void)testVersionZeroDeliversTheReportUnchanged
 {
     KSCrash_ResourceData data = makeValidResourceData();
-    data.version = 0;
+    data.header.version = 0;
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{ @"report" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -160,10 +160,10 @@ static KSCrash_ResourceData makeValidResourceData(void)
 - (void)testFutureVersionDeliversTheReportUnchanged
 {
     KSCrash_ResourceData data = makeValidResourceData();
-    data.version = KSCrash_Resource_CurrentVersion + 1;
+    data.header.version = KSCrash_Resource_CurrentVersion + 1;
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{ @"report" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -179,16 +179,17 @@ static KSCrash_ResourceData makeValidResourceData(void)
     close(fd);
 
     NSDictionary *report = @{ @"report" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
 
 - (void)testMissingSidecarFileDeliversTheReportUnchanged
 {
+    NSString *missingPath = [self.tempDir stringByAppendingPathComponent:@"missing.ksscr"];
     NSDictionary *report = @{ @"report" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
-        (__bridge CFDictionaryRef)report, "/tmp/nonexistent.ksscr", KSCrashSidecarScopeRun, NULL);
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
+        (__bridge CFDictionaryRef)report, missingPath.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
 
@@ -197,11 +198,11 @@ static KSCrash_ResourceData makeValidResourceData(void)
 - (void)testVersion1SidecarLoadsWithoutSystemFields
 {
     KSCrash_ResourceData data = makeValidResourceData();
-    data.version = 1;
+    data.header.version = 1;
     NSString *path = writeResourceSidecarBytes(self.tempDir, &data, KSCrash_Resource_V1Size);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -218,7 +219,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     KSCrash_ResourceData data = makeValidResourceData();
     NSString *path = writeResourceSidecarBytes(self.tempDir, &data, KSCrash_Resource_V1Size);
     NSDictionary *report = @{ @"report" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -230,10 +231,10 @@ static KSCrash_ResourceData makeValidResourceData(void)
     // changes on a later read, so the report is delivered without the section
     // rather than asking to be retried forever.
     KSCrash_ResourceData data = makeValidResourceData();
-    data.version = 1;
+    data.header.version = 1;
     NSString *path = writeResourceSidecarBytes(self.tempDir, &data, KSCrash_Resource_V2Size);
     NSDictionary *report = @{ @"report" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -248,7 +249,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -266,7 +267,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -284,7 +285,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -297,7 +298,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -319,7 +320,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -344,7 +345,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -361,7 +362,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -376,7 +377,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -390,7 +391,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -410,7 +411,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
         }
     };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)existing, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -433,7 +434,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
         }
     };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)existing, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -452,7 +453,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
         @"crash" : @ { @"error" : @ { @"type" : @"mach" } },
     };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)existing, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -470,7 +471,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
         NSString *path = writeResourceSidecar(self.tempDir, data);
         NSDictionary *report = @{};
 
-        NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+        NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
             (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
         XCTAssertTrue(result != nil);
 
@@ -485,7 +486,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -505,7 +506,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -528,7 +529,7 @@ static KSCrash_ResourceData makeValidResourceData(void)
     NSString *path = writeResourceSidecar(self.tempDir, data);
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_resource_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 

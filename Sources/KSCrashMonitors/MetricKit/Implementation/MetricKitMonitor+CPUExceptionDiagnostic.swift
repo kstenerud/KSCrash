@@ -100,9 +100,7 @@ import os.log
                 totalSampledTimeNs: sampledNs,
                 timeRange: timeRange
             )
-            guard let encoded = try? JSONEncoder().encode(monitorData),
-                let section = try? JSONDecoder().decode(Metadata.self, from: encoded)
-            else { return nil }
+            guard let section = try? Metadata.from(monitorData) else { return nil }
 
             return CrashError(
                 type: .profile,

@@ -35,6 +35,7 @@
 #include <mach/task_policy.h>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #pragma mark - Helpers
@@ -60,8 +61,8 @@ static NSString *writeLifecycleSidecar(NSString *dir, KSCrash_LifecycleData lc)
 static KSCrash_LifecycleData makeValidLifecycleData(void)
 {
     KSCrash_LifecycleData lc = {};
-    lc.magic = KSLIFECYCLE_MAGIC;
-    lc.version = KSCrash_Lifecycle_CurrentVersion;
+    lc.header.magic = KSLIFECYCLE_MAGIC;
+    lc.header.version = KSCrash_Lifecycle_CurrentVersion;
     lc.applicationIsActive = 1;
     lc.applicationIsInForeground = 1;
     lc.launchesSinceLastCrash = 5;
@@ -117,13 +118,13 @@ static void installSummaryProvider(NSString *dir)
 
 - (void)testNullReportReturnsNull
 {
-    XCTAssertTrue(kscm_lifecycle_createStitchedReport(NULL, "/tmp/fake", KSCrashSidecarScopeRun, NULL) == NULL);
+    XCTAssertTrue(kscm_lifecycle_createEditedReport(NULL, "/tmp/fake", KSCrashSidecarScopeRun, NULL) == NULL);
 }
 
 - (void)testNullSidecarPathReturnsNull
 {
-    XCTAssertTrue(kscm_lifecycle_createStitchedReport((__bridge CFDictionaryRef) @{}, NULL, KSCrashSidecarScopeRun,
-                                                      NULL) == NULL);
+    XCTAssertTrue(
+        kscm_lifecycle_createEditedReport((__bridge CFDictionaryRef) @{}, NULL, KSCrashSidecarScopeRun, NULL) == NULL);
 }
 
 #pragma mark - Wrong Scope
@@ -136,7 +137,7 @@ static void installSummaryProvider(NSString *dir)
     NSDictionary *report = @{};
 
     // Report scope returns the input unchanged.
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeReport, NULL);
     XCTAssertNotNil(result);
     XCTAssertEqualObjects(result, report);
@@ -149,12 +150,12 @@ static void installSummaryProvider(NSString *dir)
 - (void)testBadMagicSkipsAppStatsOnly
 {
     KSCrash_LifecycleData lc = makeValidLifecycleData();
-    lc.magic = (int32_t)0xDEADBEEF;
+    lc.header.magic = (int32_t)0xDEADBEEF;
     NSString *path = writeLifecycleSidecar(self.tempDir, lc);
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
     XCTAssertNil(result[@"system"][@"application_stats"]);
@@ -163,12 +164,12 @@ static void installSummaryProvider(NSString *dir)
 - (void)testVersionZeroSkipsAppStatsOnly
 {
     KSCrash_LifecycleData lc = makeValidLifecycleData();
-    lc.version = 0;
+    lc.header.version = 0;
     NSString *path = writeLifecycleSidecar(self.tempDir, lc);
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
     XCTAssertNil(result[@"system"][@"application_stats"]);
@@ -177,12 +178,12 @@ static void installSummaryProvider(NSString *dir)
 - (void)testFutureVersionSkipsAppStatsOnly
 {
     KSCrash_LifecycleData lc = makeValidLifecycleData();
-    lc.version = KSCrash_Lifecycle_CurrentVersion + 1;
+    lc.header.version = KSCrash_Lifecycle_CurrentVersion + 1;
     NSString *path = writeLifecycleSidecar(self.tempDir, lc);
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
     XCTAssertNil(result[@"system"][@"application_stats"]);
@@ -198,10 +199,30 @@ static void installSummaryProvider(NSString *dir)
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
     XCTAssertNil(result[@"system"][@"application_stats"]);
+}
+
+// A read the environment failed may succeed later, so the stitch asks to be
+// retried rather than delivering without application_stats for good.
+- (void)testUnreadableSidecarAsksForARetry
+{
+    if (geteuid() == 0) {
+        XCTSkip(@"Root reads a file with no permissions, so there is no failure to observe");
+    }
+    NSString *path = writeLifecycleSidecar(self.tempDir, makeValidLifecycleData());
+    XCTAssertEqual(chmod(path.fileSystemRepresentation, 0), 0);
+    NSDictionary *report = @{};
+
+    CFDictionaryRef result = kscm_lifecycle_createEditedReport((__bridge CFDictionaryRef)report, path.UTF8String,
+                                                               KSCrashSidecarScopeRun, NULL);
+    chmod(path.fileSystemRepresentation, 0644);
+    XCTAssertTrue(result == NULL);
+    if (result != NULL) {
+        CFRelease(result);
+    }
 }
 
 // A corrupt Lifecycle sidecar must not prevent the final pass from adding the session id.
@@ -216,20 +237,47 @@ static void installSummaryProvider(NSString *dir)
     kssw_close(writer);
 
     KSCrash_LifecycleData lc = makeValidLifecycleData();
-    lc.magic = (int32_t)0xDEADBEEF;
+    lc.header.magic = (int32_t)0xDEADBEEF;
     NSString *lcPath = writeLifecycleSidecar(self.tempDir, lc);
     NSDictionary *report = @{ KSCrashField_Report : @ { KSCrashField_RunID : runID } };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, lcPath.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
     XCTAssertNil(result[@"system"][@"application_stats"]);
     XCTAssertNil(result[KSCrashField_Report][KSCrashField_SessionID]);
 
-    result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
-        (__bridge CFDictionaryRef)result, NULL, KSCrashSidecarScopeFinal, NULL);
+    result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport((__bridge CFDictionaryRef)result, NULL,
+                                                                                 KSCrashSidecarScopeFinal, NULL);
     XCTAssertNotNil(result);
     XCTAssertNil(result[@"system"][@"application_stats"]);
+    XCTAssertEqualObjects(result[KSCrashField_Report][KSCrashField_SessionID], expected);
+}
+
+// The walk lists the run's directory before the stitcher opens a file, so a
+// sidecar it found can be gone by then.
+- (void)testASidecarGoneBeforeItIsOpenedStillStitchesSessionID
+{
+    installSummaryProvider(self.tempDir);
+    NSString *runID = [[NSUUID UUID] UUIDString];
+    NSString *sessionsPath =
+        [self.tempDir stringByAppendingPathComponent:[runID stringByAppendingPathExtension:@"sessions"]];
+    KSSessionWriter *writer = kssw_open(sessionsPath.fileSystemRepresentation);
+    NSString *expected = @(kssw_update(writer, true, "alice"));
+    kssw_close(writer);
+
+    NSString *missingPath = [self.tempDir stringByAppendingPathComponent:@"missing.ksscr"];
+    NSDictionary *report = @{ KSCrashField_Report : @ { KSCrashField_RunID : runID } };
+
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
+        (__bridge CFDictionaryRef)report, missingPath.UTF8String, KSCrashSidecarScopeRun, NULL);
+    XCTAssertNotNil(result);
+    XCTAssertNil(result[@"system"][@"application_stats"]);
+    XCTAssertNil(result[KSCrashField_Report][KSCrashField_SessionID]);
+
+    result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport((__bridge CFDictionaryRef)result, NULL,
+                                                                                 KSCrashSidecarScopeFinal, NULL);
+    XCTAssertNotNil(result);
     XCTAssertEqualObjects(result[KSCrashField_Report][KSCrashField_SessionID], expected);
 }
 
@@ -242,7 +290,7 @@ static void installSummaryProvider(NSString *dir)
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -270,7 +318,7 @@ static void installSummaryProvider(NSString *dir)
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -292,7 +340,7 @@ static void installSummaryProvider(NSString *dir)
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -312,7 +360,7 @@ static void installSummaryProvider(NSString *dir)
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -336,7 +384,7 @@ static void installSummaryProvider(NSString *dir)
         }
     };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -357,7 +405,7 @@ static void installSummaryProvider(NSString *dir)
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -373,7 +421,7 @@ static void installSummaryProvider(NSString *dir)
 
     NSDictionary *report = @{};
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -397,7 +445,7 @@ static void installSummaryProvider(NSString *dir)
     NSDictionary *reportSection = @{ KSCrashField_RunID : runID };
     NSDictionary *report = @{ KSCrashField_Report : reportSection };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, NULL, KSCrashSidecarScopeFinal, NULL);
     XCTAssertNotNil(result);
     XCTAssertNil(result[KSCrashField_System][KSCrashField_AppStats]);
@@ -413,7 +461,7 @@ static void installSummaryProvider(NSString *dir)
     NSDictionary *reportSection = @{ KSCrashField_RunID : [[NSUUID UUID] UUIDString] };
     NSDictionary *report = @{ KSCrashField_Report : reportSection };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
         (__bridge CFDictionaryRef)report, NULL, KSCrashSidecarScopeFinal, NULL);
     XCTAssertNotNil(result);
     XCTAssertNil(result[KSCrashField_Report][KSCrashField_SessionID],
@@ -433,7 +481,7 @@ static void installSummaryProvider(NSString *dir)
         @{ KSCrashField_Report : @ { KSCrashField_RunID : @42 } },
     ];
     for (NSDictionary *reportDict in reportsArr) {
-        NSDictionary *resultDict = (__bridge_transfer NSDictionary *)kscm_lifecycle_createStitchedReport(
+        NSDictionary *resultDict = (__bridge_transfer NSDictionary *)kscm_lifecycle_createEditedReport(
             (__bridge CFDictionaryRef)reportDict, NULL, KSCrashSidecarScopeFinal, NULL);
         XCTAssertEqualObjects(resultDict, reportDict);
     }

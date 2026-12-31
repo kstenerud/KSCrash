@@ -110,13 +110,16 @@ static KSTerminationReason determineReason(const KSCrash_LifecycleData *prevLife
     // --- System changes ---
 
     if (currSystem != NULL) {
-        if (strcmp(prevSystem->systemVersion, currSystem->systemVersion) != 0 ||
-            strcmp(prevSystem->osVersion, currSystem->osVersion) != 0) {
+        // Bounded by the field: a sidecar from another writer, or a damaged one, can leave a
+        // field without its NUL, and the summary and the report must read it the same way.
+        if (strncmp(prevSystem->systemVersion, currSystem->systemVersion, sizeof(prevSystem->systemVersion)) != 0 ||
+            strncmp(prevSystem->osVersion, currSystem->osVersion, sizeof(prevSystem->osVersion)) != 0) {
             return KSTerminationReasonOSUpgrade;
         }
 
-        if (strcmp(prevSystem->bundleShortVersion, currSystem->bundleShortVersion) != 0 ||
-            strcmp(prevSystem->bundleVersion, currSystem->bundleVersion) != 0) {
+        if (strncmp(prevSystem->bundleShortVersion, currSystem->bundleShortVersion,
+                    sizeof(prevSystem->bundleShortVersion)) != 0 ||
+            strncmp(prevSystem->bundleVersion, currSystem->bundleVersion, sizeof(prevSystem->bundleVersion)) != 0) {
             return KSTerminationReasonAppUpgrade;
         }
 
@@ -211,18 +214,18 @@ bool ksruncontext_contextForRunID(const char *runID, KSCrashSidecarRunPathForRun
     bool anyValid = false;
 
     if (pathForRunID("Lifecycle", runID, sidecarPath, sizeof(sidecarPath))) {
-        outContext->lifecycleValid = kslifecycle_readData(sidecarPath, &outContext->lifecycle);
+        outContext->lifecycleValid =
+            kssidecar_readLifecycle(sidecarPath, &outContext->lifecycle) == KSCrashSidecarReadOK;
         anyValid |= outContext->lifecycleValid;
     }
 
     if (pathForRunID("Resource", runID, sidecarPath, sizeof(sidecarPath))) {
-        outContext->resourceValid =
-            ksresource_readSnapshotFromPath(sidecarPath, &outContext->resource) == KSCrashSidecarReadOK;
+        outContext->resourceValid = kssidecar_readResource(sidecarPath, &outContext->resource) == KSCrashSidecarReadOK;
         anyValid |= outContext->resourceValid;
     }
 
     if (pathForRunID("System", runID, sidecarPath, sizeof(sidecarPath))) {
-        outContext->systemValid = kscm_system_getSystemDataForPath(sidecarPath, &outContext->system);
+        outContext->systemValid = kssidecar_readSystem(sidecarPath, &outContext->system) == KSCrashSidecarReadOK;
         anyValid |= outContext->systemValid;
     }
 
@@ -364,15 +367,27 @@ static NSString *readUserIDFromSidecar(const char *sidecarPath)
     return ctx.userID;
 }
 
-// Returns the given C string as an NSString, or @"" if null/empty. Used for
-// system-sidecar fields that must appear in the summary as non-null strings.
-static NSString *safeString(const char *cstr)
+// The string in a fixed-size system-sidecar field of `capacity` bytes, or @"" when it is empty or
+// not UTF-8: these fields must appear in the summary as non-null strings. Reads no further than
+// the field, even when another writer left it without a NUL, so the summary reads a field as the
+// report's System stitch does.
+static NSString *safeString(const char *cstr, size_t capacity)
 {
-    if (cstr == NULL || cstr[0] == '\0') {
+    size_t length = cstr != NULL ? strnlen(cstr, capacity) : 0;
+    if (length == 0) {
         return @"";
     }
-    return [NSString stringWithUTF8String:cstr] ?: @"";
+    return [[NSString alloc] initWithBytes:cstr length:length encoding:NSUTF8StringEncoding] ?: @"";
 }
+
+// safeString with the field's own size as the bound. The field must be an array: a pointer's size
+// would cap the read at the pointer's width.
+#define FIELD_STRING(field)                                                                       \
+    ({                                                                                            \
+        _Static_assert(!__builtin_types_compatible_p(__typeof__(field), __typeof__(&(field)[0])), \
+                       "FIELD_STRING needs a char array, not a pointer");                         \
+        safeString(field, sizeof(field));                                                         \
+    })
 
 // Wire string for the lifecycle sidecar's host kind byte.
 static NSString *hostKindWireString(uint8_t hostKind)
@@ -431,7 +446,7 @@ static NSDictionary *buildSummary(const KSCrashRunContext *ctx, const char *user
 
     NSString *sdkVersion = [NSString stringWithUTF8String:(const char *)KSCrashFrameworkVersionString] ?: @"";
     NSString *runID = [NSString stringWithUTF8String:ctx->runID] ?: @"";
-    NSString *deviceID = safeString(sys->deviceAppHash);
+    NSString *deviceID = FIELD_STRING(sys->deviceAppHash);
     NSString *userID = readUserIDFromSidecar(userInfoSidecarPath);
 
     NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithCapacity:15];
@@ -461,26 +476,26 @@ static NSDictionary *buildSummary(const KSCrashRunContext *ctx, const char *user
     // this synchronous startup path; the wire form omits the empty list.
     dict[KSCrashRunSummaryField_Sessions] = @ {};
     NSMutableDictionary *appDict = [NSMutableDictionary dictionary];
-    appDict[KSCrashRunSummaryField_BundleID] = safeString(sys->bundleID);
-    appDict[KSCrashRunSummaryField_Version] = safeString(sys->bundleVersion);
-    appDict[KSCrashRunSummaryField_ShortVersion] = safeString(sys->bundleShortVersion);
+    appDict[KSCrashRunSummaryField_BundleID] = FIELD_STRING(sys->bundleID);
+    appDict[KSCrashRunSummaryField_Version] = FIELD_STRING(sys->bundleVersion);
+    appDict[KSCrashRunSummaryField_ShortVersion] = FIELD_STRING(sys->bundleShortVersion);
     appDict[KSCrashRunSummaryField_HostKind] = hostKindWireString(lc->hostKind);
     // Same producer-side value the reports carry; absent when the sidecar has
     // none rather than an empty string.
     if (sys->buildType[0] != '\0') {
-        appDict[KSCrashRunSummaryField_BuildType] = safeString(sys->buildType);
+        appDict[KSCrashRunSummaryField_BuildType] = FIELD_STRING(sys->buildType);
     }
     dict[KSCrashRunSummaryField_App] = appDict;
     dict[KSCrashRunSummaryField_OS] = @ {
-        KSCrashRunSummaryField_Name : safeString(sys->systemName),
-        KSCrashRunSummaryField_Version : safeString(sys->systemVersion),
-        KSCrashRunSummaryField_Build : safeString(sys->osVersion),
+        KSCrashRunSummaryField_Name : FIELD_STRING(sys->systemName),
+        KSCrashRunSummaryField_Version : FIELD_STRING(sys->systemVersion),
+        KSCrashRunSummaryField_Build : FIELD_STRING(sys->osVersion),
     };
     dict[KSCrashRunSummaryField_Device] = @{
-        KSCrashRunSummaryField_Model : safeString(sys->machine),
-        KSCrashRunSummaryField_ModelFamily : safeString(sys->model),
-        KSCrashRunSummaryField_Architecture : safeString(sys->cpuArchitecture),
-        KSCrashRunSummaryField_BinaryArchitecture : safeString(sys->binaryArchitecture),
+        KSCrashRunSummaryField_Model : FIELD_STRING(sys->machine),
+        KSCrashRunSummaryField_ModelFamily : FIELD_STRING(sys->model),
+        KSCrashRunSummaryField_Architecture : FIELD_STRING(sys->cpuArchitecture),
+        KSCrashRunSummaryField_BinaryArchitecture : FIELD_STRING(sys->binaryArchitecture),
         KSCrashRunSummaryField_IsTranslated : sys->procTranslated != 0 ? @YES : @NO,
         KSCrashRunSummaryField_IsJailbroken : sys->isJailbroken != 0 ? @YES : @NO,
     };

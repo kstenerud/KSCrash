@@ -97,13 +97,23 @@ typedef struct {
     _Atomic(bool) isFixed;
 } KSCrashMonitorAPIList;
 
-/** Copy every registered monitor that implements createStitchedReport into `buffer`, by value
+/** Copy every registered monitor that stitches (stitchData or createEditedReport) into `buffer`, by value
  * (so the caller never holds registry pointers across a walk), up to `capacity`.
  *
  * @return The number of monitors copied.
  */
 size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashStitchableMonitor *buffer,
                                     size_t capacity);
+
+/** Copy the monitor registered under `monitorId` into `out`, by value, when it stitches.
+ *
+ * @param monitorList The registry to look in.
+ * @param monitorId The monitor's id.
+ * @param out Receives the copy.
+ * @return false when no monitor is registered under that id, or it does not stitch.
+ */
+bool kscmr_copyStitchableMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId,
+                                 KSCrashStitchableMonitor *out);
 
 /**
  * Installs every monitor that has been added: each one's onInstall is called, and the monitor

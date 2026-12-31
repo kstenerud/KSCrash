@@ -58,7 +58,9 @@ The run summary is built from the previous run's context by `buildSummary` in
 are merged in only at send time.
 
 At send, the Swift store (`Store.summary(of:)` in `Store+Runs.swift`, `KSCrash` module) reads
-`<run_id>.sessions` through the C reader and attaches the records. There are no aggregate
+`<run_id>.sessions` through the C reader and attaches the records. A summary whose `.sessions`
+or UserInfo sidecar exists but cannot be read is kept, for at most `maxStitchAttempts` sends
+counted in the store index by run id; the last sends it without what it could not read. There are no aggregate
 session/user counts on the summary; a consumer derives whatever it needs from
 `records` (each record carries its perceptibility, user, and timestamps).
 
@@ -69,7 +71,8 @@ end of both send flows. It first removes the `.tmp` files of report writes a cra
 interrupted (every writer of one holds `g_mutex` for the file's whole life). It never touches
 a take-in's `.incoming` copies, which are written outside `g_mutex`: removing those would mean
 holding the take-in claim, and a take-in that finds the claim taken skips its sources. The next
-take-in removes them, under its own claim (`kscrs_removeAbandonedTakeIns`). Then it
+take-in removes them, under its own claim (`kscrs_removeAbandonedTakeIns`). Next it drops the
+store index's entries for reports and run summaries no longer in the store (`removeStaleIndexEntries`). Then it
 computes the referenced run IDs once and removes run data nothing points at any more: run sidecars **and** `.sessions` are both kept while a
 report or a `.run` summary references the run (a pending summary needs its `.sessions`
 for the record merge and its UserInfo run sidecar for the metadata stitch), and the

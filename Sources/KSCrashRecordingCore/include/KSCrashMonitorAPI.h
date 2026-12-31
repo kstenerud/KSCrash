@@ -41,36 +41,38 @@ extern "C" {
 /** The longest monitor id the framework compares against, including the NUL. */
 #define KSCRASH_MONITOR_ID_MAX_LENGTH 64
 
-/** Scope of a sidecar file being stitched into a report. */
+/** Scope of a sidecar file being stitched into a report.
+ *
+ *  A report is stitched with its run's sidecars, then with its own, then once more in the final
+ *  pass. Every pass runs in the same fixed order: KSCrash's own stitchers first, then every other
+ *  monitor's stitchData in monitor id order, then every other monitor's createEditedReport in
+ *  monitor id order. Data a monitor hands back lands only under its own id, so it cannot collide
+ *  with another's. An edit sees KSCrash's stitches and every monitor's data from its pass; of two
+ *  edits to the same value, the one with the later monitor id stands. A monitor that needs another
+ *  monitor's data does that work in the final pass, when every sidecar's data is in the report.
+ */
 typedef CF_CLOSED_ENUM(int, KSCrashSidecarScope) {
-    /** Per-report sidecar: one file per report, stored in Sidecars/<monitorId>/<reportID>.ksscr */
+    /** Per-report sidecar: one file per report. */
     KSCrashSidecarScopeReport = 0,
-    /** Per-run sidecar: one file per process run, stored in RunSidecars/<runID>/<monitorId>.ksscr */
+    /** Per-run sidecar: one file per process run, shared by every report of that run. */
     KSCrashSidecarScopeRun = 1,
-    /** The final pass, after all sidecar stitching: every registered monitor implementing
-     *  createStitchedReport is called once with a NULL sidecarPath, in (priority, id) order.
-     *  The last chance to modify a report before it is handed out; a monitor draws on the
-     *  report itself (e.g. its own embedded section), not a sidecar file. Monitors with
-     *  nothing to add return the input retained, the same convention as an unhandled scope.
+    /** The final pass, after all sidecar stitching: every registered monitor that stitches is
+     *  called once with a NULL sidecarPath, for a monitor that completes a report from the
+     *  report itself rather than a sidecar. A monitor with nothing to add in it adds nothing,
+     *  as for any scope it does not handle.
      */
     KSCrashSidecarScopeFinal = 2,
 } CF_SWIFT_NAME(SidecarScope);
 
-/** The built-in monitors' stitch layers (see KSCrashMonitorAPI.priority): one total order in one
- *  place, spaced by 10 so a new monitor can slot between layers. Watchdog must stay highest among
- *  the sidecar layers: its stitch can rewrite the report's type ("hang") and must see every other
- *  sidecar layer's data. Corpse sits above them all: in the final pass it replaces run-cached
- *  sidecar values with the at-death truth from a corpse report's embedded snapshot. A colliding
- *  value does not fail; it silently demotes the ordering to the monitor-id tie-break.
+/** The data a monitor's stitchData hands back: one JSON object, as UTF-8 text.
+ *
+ *  `json` is allocated with malloc, and the caller frees it. NULL is nothing to add. `length`
+ *  is the text's length in bytes, without a terminating NUL.
  */
-enum {
-    KSCrashStitchPriorityLifecycle = 10,
-    KSCrashStitchPriorityResource = 20,
-    KSCrashStitchPrioritySystem = 30,
-    KSCrashStitchPriorityUserInfo = 40,
-    KSCrashStitchPriorityWatchdog = 50,
-    KSCrashStitchPriorityCorpse = 60,
-};
+typedef struct {
+    char *json;
+    size_t length;
+} KSCrashStitchPayload;
 
 /**
  * A monitor, as it describes itself to the system.
@@ -91,12 +93,6 @@ typedef struct KSCrashMonitorAPI {
     /** Passed as the last argument to every callback, for a monitor that keeps instance
      *  state. May be NULL. */
     void *context;
-
-    /** Ordering hint for sidecar stitching. When several monitors' sidecars stitch into the same
-     *  report, their createStitchedReport callbacks run in ascending priority order, so a
-     *  higher-priority monitor is applied last and wins on any overlapping keys. Defaults to 0;
-     *  ties break deterministically on monitor id. */
-    int priority;
 
     /**
      * Called once, when the monitor is added, to hand it the callbacks it reports events
@@ -163,8 +159,7 @@ typedef struct KSCrashMonitorAPI {
      * everything it does delays the report.
      *
      * Prefer a sidecar: record data as the app runs and add it to the report in
-     * createStitchedReport. Use this only for a value that has to be read at the moment of
-     * the event.
+     * stitchData. Use this only for a value that has to be read at the moment of the event.
      *
      * May be NULL.
      *
@@ -221,8 +216,43 @@ typedef struct KSCrashMonitorAPI {
                                  void *context);
 
     /**
-     * Called when a report is being completed for delivery, to let the monitor merge in data
-     * it recorded outside the report.
+     * Called when a report is being completed for delivery, to let the monitor add data it
+     * recorded outside the report, as its own section of the report.
+     *
+     * It is called once for each sidecar this monitor has for the report, and once more in a
+     * final pass with no sidecar, for a monitor that completes a report from the report
+     * itself.
+     *
+     * Hand back one JSON object in `out`, or leave `out->json` NULL for nothing to add. Its
+     * members are set over the report's `monitor_data.<monitorId>`, each call over the one
+     * before; members it leaves out stay as they were, and a null in it is dropped, so it
+     * removes nothing. A payload that is not a JSON object the report can carry adds nothing.
+     *
+     * Take data only from `report` and the sidecar. The report can be from an earlier run, so
+     * nothing in this process's memory describes it.
+     *
+     * It is never called from inside a crash handler. It must not call into the report store.
+     *
+     * May be NULL, and the monitor then adds no data this way.
+     *
+     * @param report The report as stitched so far. Owned by the caller.
+     * @param sidecarPath The full path to the sidecar file for this report; NULL in the final
+     *        pass, which has no sidecar.
+     * @param scope The sidecar's scope, or KSCrashSidecarScopeFinal for the final pass.
+     * @param out Receives the payload. Its `json` is NULL on entry.
+     * @param context The monitor's opaque context pointer.
+     *
+     * @return true when the monitor is done with this report, with or without data. false
+     *         when it failed in a way a later try could get past: the report is not completed
+     *         this time, and the last of the store's maxStitchAttempts tries delivers it
+     *         without this monitor's data. In the final pass false is nothing to add.
+     */
+    bool (*stitchData)(CFDictionaryRef report, const char *sidecarPath, KSCrashSidecarScope scope,
+                       KSCrashStitchPayload *out, void *context);
+
+    /**
+     * Called when a report is being completed for delivery, to let the monitor edit the whole
+     * report. A monitor with only its own data to add uses stitchData.
      *
      * It is called once for each sidecar this monitor has for the report, and once more in a
      * final pass with no sidecar, for a monitor that completes a report from the report
@@ -231,56 +261,46 @@ typedef struct KSCrashMonitorAPI {
      * Take data only from `reportDict` and the sidecar. The report can be from an earlier
      * run, so nothing in this process's memory describes it.
      *
-     * It is never called from inside a crash handler. It must not call into the report
-     * store.
+     * A report whose `report.id`, `report.run_id` or `report.monitor_id` the edit changed is
+     * refused, and the report goes on as it came in: these say which report it is, which run
+     * it belongs to and who wrote it.
      *
-     * Placement contract: a custom monitor puts its data in a
-     * framework-owned namespace, under `monitor_data.<monitorID>` at the
-     * report root (delivery-time data) or under
-     * `crash.error.monitor_data.<monitorID>` (the crashing monitor's own
-     * section). A section must be a JSON object; anything else fails typed
-     * delivery of the whole report. Mutating standard report fields is
-     * reserved for built-in monitors whose fields exist in the typed report
-     * model; additions to arbitrary unmodeled fields elsewhere are not
-     * preserved in delivered payloads.
+     * It is never called from inside a crash handler. It must not call into the report store.
      *
-     * Follows the CF Create Rule: the caller owns the returned dictionary
-     * and must release it (via CFRelease or __bridge_transfer to ARC).
-     * The input reportDict is owned by the caller; the callback must not
-     * release it.
+     * Follows the CF Create Rule: the caller owns the returned dictionary and must release it.
+     * The input reportDict is owned by the caller; the callback must not release it.
      *
-     * May be NULL, and the monitor then takes no part in stitching.
+     * May be NULL, and the monitor then edits no report.
      *
-     * @param reportDict The decoded report dictionary. Owned by the caller,
-     *        the callback must not release it.
-     * @param sidecarPath The full path to the sidecar file for this report;
-     *        NULL in the final pass, which has no sidecar.
+     * @param reportDict The report as stitched so far. Owned by the caller.
+     * @param sidecarPath The full path to the sidecar file for this report; NULL in the final
+     *        pass, which has no sidecar.
      * @param scope The sidecar's scope, or KSCrashSidecarScopeFinal for the final pass.
      * @param context The monitor's opaque context pointer.
      *
      * @return A +1 CFDictionaryRef with the report, changed or not, or NULL. NULL says the
-     *         stitch failed in a way a later try could get past; the report is not
-     *         completed this time. For a sidecar that is absent, or unreadable for good,
-     *         return the report unchanged (retained) so it is delivered without this
-     *         monitor's data. See KSCrashSidecarReadResult. In the final pass NULL means
-     *         nothing to add.
+     *         edit failed in a way a later try could get past: the report is not completed
+     *         this time, and the last of the store's maxStitchAttempts tries delivers it
+     *         without this monitor's edit. For a sidecar that is absent, or unreadable for
+     *         good, return the report unchanged (retained). See KSCrashSidecarReadResult. In
+     *         the final pass NULL is nothing to add.
      */
-    CFDictionaryRef (*createStitchedReport)(CFDictionaryRef reportDict, const char *sidecarPath,
-                                            KSCrashSidecarScope scope, void *context);
+    CFDictionaryRef (*createEditedReport)(CFDictionaryRef reportDict, const char *sidecarPath,
+                                          KSCrashSidecarScope scope, void *context);
 } KSCrashMonitorAPI;
 
-/** A monitor taken out of the registry for a stitch walk: its table and the id it was
- *  registered under, so the walk never has to ask the monitor for it. */
+/** A monitor taken out of the registry for a stitch walk: its table, the id it was registered
+ *  under, and whether it is one of KSCrash's own, so the walk never has to ask the monitor. */
 typedef struct {
     KSCrashMonitorAPI api;
     char monitorId[KSCRASH_MONITOR_ID_MAX_LENGTH];
+    bool isBuiltIn;
 } KSCrashStitchableMonitor;
 
 /** How a stitcher's read of its sidecar ended.
  *
  *  The split that matters is whether reading again could ever go better, and
- *  it decides what createStitchedReport hands back: the report unchanged, or
- *  NULL to be retried.
+ *  it decides whether a stitch adds nothing or asks to be retried.
  */
 typedef enum {
     KSCrashSidecarReadOK = 0,

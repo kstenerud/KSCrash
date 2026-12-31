@@ -90,11 +90,11 @@ final class DiskAndBootMonitorTests: XCTestCase {
     func test_neitherWritesAReportSectionNorStitches() {
         withTable(of: DiskMonitor.plugin()) { api in
             XCTAssertNil(api.writeInReportSection)
-            XCTAssertNil(api.createStitchedReport)
+            XCTAssertNil(api.createEditedReport)
         }
         withTable(of: BootMonitor.plugin()) { api in
             XCTAssertNil(api.writeInReportSection)
-            XCTAssertNil(api.createStitchedReport)
+            XCTAssertNil(api.createEditedReport)
         }
     }
 

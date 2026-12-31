@@ -48,6 +48,9 @@ extern "C" {
 /** Default retention window for unreferenced run-sidecar directories: 30 days. */
 #define KSCRS_DEFAULT_RUN_SIDECAR_RETENTION_SECONDS (30.0 * 24.0 * 60.0 * 60.0)
 
+/** How many sends may try a report whose stitch fails, by default. */
+#define KSCRS_DEFAULT_MAX_STITCH_ATTEMPTS 3
+
 /** Configuration for managing crash reports through the report store API.
  */
 typedef struct {
@@ -94,6 +97,17 @@ typedef struct {
      */
     int maxRunSummaryCount;
 
+    /** How many sends may try a report or run summary whose stitch fails.
+     *
+     * A stitch can fail for a reason the next send gets past, so the item is kept and tried
+     * again rather than sent without that data. The last of these tries sends it without
+     * the data that failed, as does every send after it. Values below 1 count as 1: the item
+     * is sent on the first try.
+     *
+     * **Default**: 3
+     */
+    int maxStitchAttempts;
+
     /** How long to keep a run's data (its sidecar directory and its sessions
      * file) once nothing references it, in seconds, measured from its newest
      * write.
@@ -121,6 +135,7 @@ static inline KSCrashReportStoreCConfiguration KSCrashReportStoreCConfiguration_
         .runSummariesPath = NULL,
         .maxReportCount = 50,
         .maxRunSummaryCount = 50,
+        .maxStitchAttempts = KSCRS_DEFAULT_MAX_STITCH_ATTEMPTS,
         .runSidecarRetentionSeconds = KSCRS_DEFAULT_RUN_SIDECAR_RETENTION_SECONDS,
     };
 }
@@ -135,6 +150,7 @@ static inline KSCrashReportStoreCConfiguration KSCrashReportStoreCConfiguration_
         .runSummariesPath = configuration->runSummariesPath ? strdup(configuration->runSummariesPath) : NULL,
         .maxReportCount = configuration->maxReportCount,
         .maxRunSummaryCount = configuration->maxRunSummaryCount,
+        .maxStitchAttempts = configuration->maxStitchAttempts,
         .runSidecarRetentionSeconds = configuration->runSidecarRetentionSeconds,
     };
 }
@@ -155,6 +171,10 @@ typedef struct {
 
     /** How many run summaries the store keeps; 0 or less disables them. */
     int maxRunSummaryCount;
+
+    /** How many sends may try a report or run summary whose stitch fails; the last of them
+     *  sends it without the data that failed. Below 1 counts as 1. */
+    int maxStitchAttempts;
 
     /** The crash types that will be handled.
      * Some crash types may not be installed depending on circumstances (e.g., running in a debugger).
@@ -329,6 +349,7 @@ static inline KSCrashCConfiguration KSCrashCConfiguration_Default(void)
     return (KSCrashCConfiguration) {
         .maxReportCount = 50,
         .maxRunSummaryCount = 50,
+        .maxStitchAttempts = KSCRS_DEFAULT_MAX_STITCH_ATTEMPTS,
         .monitors = KSCrashMonitorTypeDefault,
         .enableQueueNameSearch = false,
         .enableMemoryIntrospection = false,

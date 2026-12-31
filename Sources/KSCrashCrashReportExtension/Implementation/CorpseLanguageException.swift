@@ -52,9 +52,30 @@ enum CorpseLanguageException: Equatable {
     /// first: libc++abi also writes one for an NSException, naming a subclass by its own class,
     /// so its message alone cannot tell an NSException subclass from a C++ type.
     static func read(fromBinaryImages images: [[String: Any]]) -> CorpseLanguageException? {
-        func message(ofImageEndingWith suffix: String) -> String? {
+        read { suffix in
             images.first { ($0["name"] as? String)?.hasSuffix(suffix) == true }?["crash_info_message"] as? String
         }
+    }
+
+    /// An image's path and the `__crash_info` message the report carries for it: all the reader
+    /// needs, so an image the full model would refuse is still read.
+    struct ImageMessage: Decodable {
+        var name: String?
+        var crashInfoMessage: String?
+
+        enum CodingKeys: String, CodingKey {
+            case name
+            case crashInfoMessage = "crash_info_message"
+        }
+    }
+
+    /// Reads the exception from a report's `binary_images`, as `read(fromBinaryImages:)` does.
+    static func read(fromImages images: [ImageMessage]) -> CorpseLanguageException? {
+        read { suffix in images.first { $0.name?.hasSuffix(suffix) == true }?.crashInfoMessage }
+    }
+
+    private static func read(messageOfImageEndingWith lookUp: (String) -> String?) -> CorpseLanguageException? {
+        func message(ofImageEndingWith suffix: String) -> String? { lookUp(suffix) }
         if let message = message(ofImageEndingWith: "/CoreFoundation"), let exception = parseCoreFoundation(message) {
             return exception
         }

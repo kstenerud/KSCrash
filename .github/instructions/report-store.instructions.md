@@ -46,3 +46,12 @@ here.
   and flush must not hold them up. (The crash handler never takes `g_mutex`.)
 - **A sweep removes only a report name plus its suffix.** Anything else in the
   reports directory is not the store's to remove.
+- **The store's own bookkeeping lives in one index file, `store-index.json`,
+  in the reports directory.** It holds the store's bookkeeping about reports
+  and run summaries, never data a report carries (today, the failed stitch
+  attempts of kept ones; see "What lives in a report and what lives in the
+  store's index" in `stitching.instructions.md`), is read and
+  written only under `g_mutex`, and is not a report name, so the lister, the
+  take-in and the sweeps leave it alone. Its entries for reports and summaries
+  that are gone are dropped by the end-of-send sweep, which covers every way
+  one leaves the store.

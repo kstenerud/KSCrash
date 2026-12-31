@@ -28,6 +28,7 @@ import KSCrashRecording
 import KSCrashRecordingCore
 import KSCrashReportModel
 import KSCrashSwiftCore
+import KSCrashTestTools
 import XCTest
 
 @testable import KSCrash
@@ -713,6 +714,175 @@ final class StoreTests: XCTestCase {
         try store.removeReport(testReportID(1))
         XCTAssertEqual(try store.snapshotReportIDs(), [testReportID(3), testReportID(2)])
         XCTAssertThrowsError(try store.removeReport(testReportID(1)), "already gone")
+    }
+
+    /// A stitch that fails for a reason a later read can get past reaches the
+    /// send as `ReportReadError.stitchFailed` and leaves the file as it was,
+    /// and the report decodes once the stitch succeeds: the C read status, its
+    /// mapping and the production read, end to end.
+    func test_productionBridge_throwsStitchFailedAndKeepsTheReport_untilTheStitchSucceeds() throws {
+        let base = runsDirectory.deletingLastPathComponent()
+        let reportsDirectory = base.appendingPathComponent("Reports")
+        let reportSidecars = base.appendingPathComponent("ReportSidecars")
+        try FileManager.default.createDirectory(at: reportsDirectory, withIntermediateDirectories: true)
+        let configuration = UnsafeMutablePointer<KSCrashReportStoreCConfiguration>.allocate(capacity: 1)
+        configuration.initialize(to: KSCrashReportStoreCConfiguration_Default())
+        configuration.pointee.reportsPath = UnsafePointer(strdup(reportsDirectory.path))
+        configuration.pointee.reportSidecarsPath = UnsafePointer(strdup(reportSidecars.path))
+        defer {
+            KSCrashReportStoreCConfiguration_Release(configuration)
+            configuration.deallocate()
+        }
+
+        // A stitcher that fails in every scope. The final pass counts its NULL as nothing to
+        // add, so only the report sidecar below makes the read fail.
+        let monitorID = "StoreTestsStitch"
+        let monitorIDC = strdup(monitorID)!
+        var api = KSCrashMonitorAPI()
+        api.monitorId = UnsafePointer(monitorIDC)
+        api.createEditedReport = { _, _, _, _ in nil }
+        XCTAssertTrue(monitortest_addPlugin(&api))
+        defer {
+            monitortest_remove(monitorID)
+            free(monitorIDC)
+        }
+
+        let store = Store(
+            runsDirectory: runsDirectory,
+            runSidecarsDirectory: sidecarsDirectory,
+            reportsDirectory: reportsDirectory,
+            liveRunID: nil,
+            maxRunCount: 50,
+            storeConfig: UnsafePointer(configuration)
+        )
+        let id = testReportID(1)
+        let reportURL = reportsDirectory.appendingPathComponent(String(format: "%020d-%@.json", 1, id.description))
+        try makeReportData().write(to: reportURL)
+        let sidecar = reportSidecars.appendingPathComponent(monitorID)
+            .appendingPathComponent("\(id.description).ksscr")
+        try FileManager.default.createDirectory(
+            at: sidecar.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("sidecar".utf8).write(to: sidecar)
+        let before = try Data(contentsOf: reportURL)
+
+        XCTAssertThrowsError(try store.report(id)) { error in
+            XCTAssertEqual(error as? ReportReadError, .stitchFailed, "\(error)")
+        }
+        XCTAssertEqual(try Data(contentsOf: reportURL), before, "the report is left as it was")
+
+        // The registry keeps its own copy of a table, so the monitor is added again with a
+        // stitch that succeeds.
+        monitortest_remove(monitorID)
+        api.createEditedReport = { report, _, _, _ in report.map { Unmanaged.passRetained($0) } }
+        XCTAssertTrue(monitortest_addPlugin(&api))
+        XCTAssertEqual(try store.report(id)?.report.id, id)
+    }
+
+    /// A stitch that never succeeds keeps the report for `maxStitchAttempts` reads, then
+    /// hands it out without that monitor's data, so a failure that never clears cannot keep
+    /// the report from being sent.
+    func test_productionBridge_sendsAReportOnItsLastStitchAttempt() throws {
+        let base = runsDirectory.deletingLastPathComponent()
+        let reportsDirectory = base.appendingPathComponent("Reports")
+        let reportSidecars = base.appendingPathComponent("ReportSidecars")
+        try FileManager.default.createDirectory(at: reportsDirectory, withIntermediateDirectories: true)
+        let configuration = UnsafeMutablePointer<KSCrashReportStoreCConfiguration>.allocate(capacity: 1)
+        configuration.initialize(to: KSCrashReportStoreCConfiguration_Default())
+        configuration.pointee.reportsPath = UnsafePointer(strdup(reportsDirectory.path))
+        configuration.pointee.reportSidecarsPath = UnsafePointer(strdup(reportSidecars.path))
+        configuration.pointee.maxStitchAttempts = 2
+        defer {
+            KSCrashReportStoreCConfiguration_Release(configuration)
+            configuration.deallocate()
+        }
+
+        let monitorID = "StoreTestsStitchAttempts"
+        let monitorIDC = strdup(monitorID)!
+        var api = KSCrashMonitorAPI()
+        api.monitorId = UnsafePointer(monitorIDC)
+        api.createEditedReport = { _, _, _, _ in nil }
+        XCTAssertTrue(monitortest_addPlugin(&api))
+        defer {
+            monitortest_remove(monitorID)
+            free(monitorIDC)
+        }
+
+        let store = Store(
+            runsDirectory: runsDirectory,
+            runSidecarsDirectory: sidecarsDirectory,
+            reportsDirectory: reportsDirectory,
+            liveRunID: nil,
+            maxRunCount: 50,
+            storeConfig: UnsafePointer(configuration)
+        )
+        let id = testReportID(1)
+        let reportURL = reportsDirectory.appendingPathComponent(String(format: "%020d-%@.json", 1, id.description))
+        try makeReportData().write(to: reportURL)
+        let sidecar = reportSidecars.appendingPathComponent(monitorID)
+            .appendingPathComponent("\(id.description).ksscr")
+        try FileManager.default.createDirectory(
+            at: sidecar.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("sidecar".utf8).write(to: sidecar)
+
+        XCTAssertThrowsError(try store.report(id)) { error in
+            XCTAssertEqual(error as? ReportReadError, .stitchFailed, "\(error)")
+        }
+        XCTAssertEqual(try store.report(id)?.report.id, id, "the second read is the last try")
+    }
+
+    /// A run summary whose sessions stay unreadable is kept for `maxStitchAttempts` reads, then
+    /// sent without its records; the count stays at the limit, a clean read forgets it, and the
+    /// sweep drops the entry of a summary that is gone.
+    func test_productionBridge_sendsARunSummaryOnItsLastStitchAttempt() throws {
+        let base = runsDirectory.deletingLastPathComponent()
+        let reportsDirectory = base.appendingPathComponent("Reports")
+        try FileManager.default.createDirectory(at: reportsDirectory, withIntermediateDirectories: true)
+        let configuration = UnsafeMutablePointer<KSCrashReportStoreCConfiguration>.allocate(capacity: 1)
+        configuration.initialize(to: KSCrashReportStoreCConfiguration_Default())
+        configuration.pointee.reportsPath = UnsafePointer(strdup(reportsDirectory.path))
+        configuration.pointee.runSummariesPath = UnsafePointer(strdup(runsDirectory.path))
+        configuration.pointee.maxStitchAttempts = 2
+        defer {
+            KSCrashReportStoreCConfiguration_Release(configuration)
+            configuration.deallocate()
+        }
+        let store = Store(
+            runsDirectory: runsDirectory,
+            runSidecarsDirectory: sidecarsDirectory,
+            reportsDirectory: reportsDirectory,
+            liveRunID: nil,
+            maxRunCount: 50,
+            storeConfig: UnsafePointer(configuration)
+        )
+        let index = reportsDirectory.appendingPathComponent("store-index.json")
+
+        let runID = "RUNATTEMPTS"
+        let summaryFile = try writeSummary(makeSummary(runID: runID), startNs: 100)
+        writeSessions(runID: runID, cuts: [(true, "alice")])
+        let sessionsPath = runsDirectory.appendingPathComponent("\(testRunID(runID)).sessions").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: sessionsPath)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: sessionsPath) }
+        let read = { try store.summary(of: store.snapshotRuns()[0]) }
+
+        XCTAssertThrowsError(try read()) { error in
+            XCTAssertEqual(error as? RunSummaryReadError, .stitchFailed, "\(error)")
+        }
+        XCTAssertEqual(try XCTUnwrap(read()).sessions.records.count, 0, "the second read is the last try")
+        XCTAssertEqual(try XCTUnwrap(read()).sessions.records.count, 0, "a later read sends it at once")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: index.path))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: sessionsPath)
+        XCTAssertEqual(try XCTUnwrap(read()).sessions.records.map(\.userID), ["alice"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: index.path), "a clean read forgets the count")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: sessionsPath)
+        XCTAssertThrowsError(try read())
+        kscrs_reclaimAbandonedFiles(configuration)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: index.path), "the sweep keeps a pending summary's entry")
+        try store.removeSummary(of: store.snapshotRuns()[0])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: summaryFile.path))
+        kscrs_reclaimAbandonedFiles(configuration)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: index.path), "the sweep drops a gone summary's entry")
     }
 
     /// The listing drains extension areas first: every bundle-id subdirectory

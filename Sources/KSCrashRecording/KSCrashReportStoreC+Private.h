@@ -27,6 +27,9 @@
 #ifndef KSCrashReportStoreC_Private_h
 #define KSCrashReportStoreC_Private_h
 
+#include <stddef.h>
+
+#include "KSCrashMonitorAPI.h"
 #include "KSCrashReportStoreC.h"
 
 #ifdef __cplusplus
@@ -105,7 +108,9 @@ void kscrs_setStitchConfig(const KSCrashReportStoreCConfiguration *configuration
  * @param path Full path to the report JSON file.
  * @param reportID The report's ID.
  *
- * @return A heap-allocated stitched JSON string, or NULL on failure. Caller must free().
+ * @return A heap-allocated stitched JSON string, or NULL on failure, including a
+ *         stitch that failed for a reason a later read can get past. Caller must
+ *         free().
  */
 char *kscrs_readReportByPathAndID(const char *path, const char *reportID);
 
@@ -127,6 +132,15 @@ char *kscrs_readReportByPathAndID(const char *path, const char *reportID);
  * @return true if the report was successfully finalized, false otherwise.
  */
 bool kscrs_finalizeReport(const char *reportPath, const char *reportID);
+
+/** Sorts monitors into the order every stitch pass runs them in: KSCrash's own stitchers first,
+ * in a fixed list, then every plugin in id order. A plugin registered under a built-in's id is
+ * still a plugin.
+ *
+ * @param monitors The monitors to sort, in place.
+ * @param count How many there are.
+ */
+void kscrs_sortForStitching(KSCrashStitchableMonitor *monitors, size_t count);
 
 #ifdef __cplusplus
 }

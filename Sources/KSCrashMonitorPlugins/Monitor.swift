@@ -27,7 +27,9 @@
 import Foundation
 import KSCrashRecording
 import KSCrashRecordingCore
+import KSCrashReportModel
 import KSCrashSwiftCore
+import os
 
 /// The non-generic half of the bridge, owning everything C-facing (the api table, the id
 /// string, the callbacks) plus type-erased hooks that `Monitor<M>` fills
@@ -68,14 +70,20 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
         (UnsafePointer<KSCrash_MonitorContext>?, UnsafePointer<ReportWriter>?) -> Void = {
             _, _ in
         }
-    /// CF Create Rule: returns +1 (the no-op default retains and returns the input); nil is a
-    /// stitch error. The path is nil for the final pass, which has no sidecar file.
-    fileprivate var stitchHandler: (CFDictionary, UnsafePointer<CChar>?, SidecarScope) -> Unmanaged<CFDictionary>? = {
+    /// The stitchData slot: false asks for another try. The path is nil for the final pass,
+    /// which has no sidecar file.
+    fileprivate var stitchDataHandler:
+        (CFDictionary, UnsafePointer<CChar>?, SidecarScope, UnsafeMutablePointer<KSCrashStitchPayload>) -> Bool = {
+            _, _, _, _ in true
+        }
+    /// The createEditedReport slot, CF Create Rule: returns +1 (the no-op default retains and
+    /// returns the input); nil asks for another try.
+    fileprivate var editHandler: (CFDictionary, UnsafePointer<CChar>?, SidecarScope) -> Unmanaged<CFDictionary>? = {
         dict, _, _ in
         Unmanaged.passRetained(dict)
     }
 
-    fileprivate init(id: String, flags: MonitorFlags, stitchPriority: Int) {
+    fileprivate init(id: String, flags: MonitorFlags) {
         self.monitorIdC = strdup(id)
         self.api = UnsafeMutablePointer<KSCrashMonitorAPI>.allocate(capacity: 1)
         super.init()
@@ -90,7 +98,6 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
                     monitorId: UnsafePointer(monitorIdC),
                     flags: flags,
                     context: nil,
-                    priority: Int32(clamping: stitchPriority),
                     init: { callbacks, context in
                         guard let bridge = MonitorCore.from(context) else { return }
                         bridge.lock.withLock { $0.callbacks = callbacks?.pointee }
@@ -111,12 +118,19 @@ public class MonitorCore: NSObject, MonitorPlugin, @unchecked Sendable {
                     writeInReportSection: { eventContext, writer, context in
                         MonitorCore.from(context)?.writeSectionHandler(eventContext, writer)
                     },
-                    createStitchedReport: { reportDict, sidecarPath, scope, context in
+                    stitchData: { report, sidecarPath, scope, out, context in
+                        // sidecarPath is NULL for the final pass; the report and out are required.
+                        guard let bridge = MonitorCore.from(context), let report, let out else {
+                            return false
+                        }
+                        return bridge.stitchDataHandler(report, sidecarPath, scope, out)
+                    },
+                    createEditedReport: { reportDict, sidecarPath, scope, context in
                         // sidecarPath is NULL for the final pass; only the report is required.
                         guard let bridge = MonitorCore.from(context), let reportDict else {
                             return nil
                         }
-                        return bridge.stitchHandler(reportDict, sidecarPath, scope)
+                        return bridge.editHandler(reportDict, sidecarPath, scope)
                     }
                 )
         )
@@ -160,7 +174,7 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
 
     /// Hosts `type`, instantiating it immediately with `configuration`.
     public init(_ type: M.Type, _ configuration: M.Configuration) {
-        super.init(id: M.id, flags: M.flags, stitchPriority: M.stitchPriority)
+        super.init(id: M.id, flags: M.flags)
 
         // `super.init` escapes self through api.context; the C side only calls back after
         // registration, which cannot happen before this initializer returns.
@@ -188,20 +202,47 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
 
         // A monitor declares report work by conformance, so the C hook it does not implement
         // stays NULL and its callers skip it outright: the report writer opens no section for
-        // it, and the stitch passes leave it out. Both hooks are guarded on NULL by the C
+        // it, and the stitch passes leave it out. Each hook is guarded on NULL by the C
         // side, which is what makes a non-conforming monitor cost nothing rather than cost an
         // empty object and a dictionary round trip on every report.
         if let stitcher = monitor as? any ReportStitching {
-            stitchHandler = { dict, path, scope in
-                guard let report = dict as? [String: Any],
-                    let stitched = try? stitcher.stitchedReport(
-                        report, sidecarURL: path.map { URL(fileURLWithPath: String(cString: $0)) },
-                        scope: scope)
-                else { return nil }
-                return Unmanaged.passRetained(stitched as CFDictionary)
+            stitchDataHandler = { dict, path, scope, out in
+                guard let report = dict as? [String: Any] else { return false }
+                let context = StitchContext(report: report, scope: scope, sidecarURL: Self.sidecarURL(path))
+                let data: Metadata?
+                do {
+                    data = try stitcher.stitchData(context)
+                } catch {
+                    return Self.isDone(after: error)
+                }
+                guard let data else { return true }
+                guard let json = try? JSONEncoder.forReports().encode(data), let bytes = malloc(json.count) else {
+                    os_log(.error, "The %{public}@ stitch's data cannot be written as JSON; adding nothing", M.id)
+                    return true
+                }
+                json.copyBytes(to: bytes.assumingMemoryBound(to: UInt8.self), count: json.count)
+                out.pointee.json = bytes.assumingMemoryBound(to: CChar.self)
+                out.pointee.length = json.count
+                return true
             }
         } else {
-            api.pointee.createStitchedReport = nil
+            api.pointee.stitchData = nil
+        }
+
+        if let editor = monitor as? any ReportEditing {
+            editHandler = { dict, path, scope in
+                guard let report = dict as? [String: Any] else { return nil }
+                let context = StitchContext(report: report, scope: scope, sidecarURL: Self.sidecarURL(path))
+                var patch = ReportPatch(report)
+                do {
+                    try editor.editReport(&patch, context)
+                } catch {
+                    return Self.isDone(after: error) ? Unmanaged.passRetained(dict) : nil
+                }
+                return Unmanaged.passRetained(patch.dictionary as CFDictionary)
+            }
+        } else {
+            api.pointee.createEditedReport = nil
         }
 
         if let sectionWriter = monitor as? any ReportSectionWriting {
@@ -220,6 +261,22 @@ public final class Monitor<M: CrashMonitor>: MonitorCore, @unchecked Sendable {
         } else {
             api.pointee.writeInReportSection = nil
         }
+    }
+}
+
+extension Monitor {
+    fileprivate static func sidecarURL(_ path: UnsafePointer<CChar>?) -> URL? {
+        path.map { URL(fileURLWithPath: String(cString: $0)) }
+    }
+
+    /// Whether a stitch that threw is done with the report: every throw is nothing to add except
+    /// `StitchError.tryAgain`, which asks for another try.
+    fileprivate static func isDone(after error: any Error) -> Bool {
+        if case StitchError.tryAgain = error {
+            return false
+        }
+        os_log(.error, "The %{public}@ stitch threw %{public}@; adding nothing", M.id, "\(error)")
+        return true
     }
 }
 

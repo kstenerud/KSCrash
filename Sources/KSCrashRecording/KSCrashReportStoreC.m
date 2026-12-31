@@ -44,6 +44,10 @@
 #include "KSCrashC.h"
 #include "KSCrashMonitor.h"
 #include "KSCrashMonitorRegistry.h"
+#include "KSCrashMonitor_Lifecycle.h"
+#include "KSCrashMonitor_Resource.h"
+#include "KSCrashMonitor_System.h"
+#include "KSCrashMonitor_Watchdog.h"
 #include "KSCrashReportRunId.h"
 #include "KSCrashReportStoreC+Private.h"
 #include "KSFileUtils.h"
@@ -54,6 +58,7 @@
 #import <Foundation/Foundation.h>
 #import "KSCrashReportFields.h"
 #import "KSCrashReportFixer.h"
+#import "KSCrashStitch.h"
 #import "KSJSONCodecObjC.h"
 
 // The report filename grammar is declared with the store's public constants.
@@ -375,104 +380,434 @@ static void deleteReportSidecarsForReport(const char *reportID, const KSCrashRep
 // fits. The sidecar loops still guard the bound, since they count directory entries.
 #define KSCRS_MAX_STITCHES KSCRASH_MONITOR_API_COUNT
 
-// Order monitors by priority ascending, so a higher-priority monitor stitches last and wins on any
-// overlapping keys. Ties break on monitor id for a stable order regardless of directory listing order.
+// ============================================================================
+#pragma mark - Store index -
+// ============================================================================
+
+// The store's own bookkeeping, one JSON file inside the reports directory. Its name is not a
+// report name, so the lister, the take-in and the sweeps never treat it as a report or remove it.
+// Read and written only under g_mutex. Absent until something needs recording, and removed
+// again once it records nothing.
+//
+// Today it holds how many sends an item has been kept for because a stitch failed, so a failure
+// that never clears cannot keep the item from being sent forever: reports by report id, and run
+// summaries by run id, in two tables.
+#define KSCRS_STORE_INDEX_FILENAME "store-index.json"
+static NSString *const kStoreIndexReportAttempts = @"stitch_attempts";
+static NSString *const kStoreIndexRunAttempts = @"run_stitch_attempts";
+
+static bool getStoreIndexPath(const KSCrashReportStoreCConfiguration *const config, char *pathBuffer,
+                              size_t pathBufferLength)
+{
+    if (config == NULL || config->reportsPath == NULL) {
+        return false;
+    }
+    return snprintf(pathBuffer, pathBufferLength, "%s/%s", config->reportsPath, KSCRS_STORE_INDEX_FILENAME) <
+           (int)pathBufferLength;
+}
+
+typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> KSStoreIndex;
+
+// The index's tables, each id to failed attempts; a table the file lacks is empty. An index that
+// cannot be read counts nothing: the worst that does is give an item its tries again.
+static KSStoreIndex *loadStoreIndex(const char *indexPath)
+{
+    KSStoreIndex *result = [NSMutableDictionary dictionary];
+    result[kStoreIndexReportAttempts] = [NSMutableDictionary dictionary];
+    result[kStoreIndexRunAttempts] = [NSMutableDictionary dictionary];
+    NSData *data = [NSData dataWithContentsOfFile:@(indexPath)];
+    if (data == nil) {
+        return result;
+    }
+    id index = [KSJSONCodec decode:data
+                           options:KSJSONDecodeOptionIgnoreNullInArray | KSJSONDecodeOptionIgnoreNullInObject
+                             error:nil];
+    if (![index isKindOfClass:[NSDictionary class]]) {
+        return result;
+    }
+    for (NSString *table in result.allKeys) {
+        id attempts = index[table];
+        if (![attempts isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSMutableDictionary<NSString *, NSNumber *> *entries = result[table];
+        [(NSDictionary *)attempts enumerateKeysAndObjectsUsingBlock:^(id key, id value, __unused BOOL *stop) {
+            if ([key isKindOfClass:[NSString class]] && [value isKindOfClass:[NSNumber class]]) {
+                // Only another writer stores a count out of range; clamped so counting one more
+                // cannot overflow an int.
+                long long count = [(NSNumber *)value longLongValue];
+                entries[key] = @(count < 0 ? 0 : (count > INT_MAX - 1 ? INT_MAX - 1 : (int)count));
+            }
+        }];
+    }
+    return result;
+}
+
+// Writes the index without its empty tables, or removes it when it records nothing. False when
+// it could not be written.
+static bool saveStoreIndex(const char *indexPath, KSStoreIndex *index)
+{
+    NSMutableDictionary<NSString *, NSDictionary *> *kept = [NSMutableDictionary dictionary];
+    for (NSString *table in index) {
+        if (index[table].count > 0) {
+            kept[table] = index[table];
+        }
+    }
+    if (kept.count == 0) {
+        return unlink(indexPath) == 0 || errno == ENOENT;
+    }
+    NSData *encoded = [KSJSONCodec encode:kept options:0 error:nil];
+    if (encoded == nil || ![encoded writeToFile:@(indexPath) atomically:YES]) {
+        KSLOG_ERROR(@"Could not write the store index at %s", indexPath);
+        return false;
+    }
+    return true;
+}
+
+// Counts one more failed stitch for an item, under g_mutex. True when the item is kept for
+// another try; false when it has used its tries (or the count cannot be kept), and it is sent
+// without the data that failed to stitch. An item that has used its tries keeps its entry at the
+// limit, so a send that keeps it for another reason (offline, say) does not start its tries over:
+// every later read sends it at once. A clean stitch, or the item leaving the store, drops the entry.
+static bool keepAfterStitchFailure(NSString *table, const char *itemID,
+                                   const KSCrashReportStoreCConfiguration *const config)
+{
+    char indexPath[KSCRS_MAX_PATH_LENGTH];
+    if (itemID == NULL || !getStoreIndexPath(config, indexPath, sizeof(indexPath))) {
+        // Nowhere to count: keeping the item could keep it forever.
+        return false;
+    }
+    KSStoreIndex *index = loadStoreIndex(indexPath);
+    NSMutableDictionary<NSString *, NSNumber *> *attempts = index[table];
+    NSString *key = @(itemID);
+    int made = attempts[key].intValue + 1;
+    int allowed = config->maxStitchAttempts < 1 ? 1 : config->maxStitchAttempts;
+    if (made >= allowed) {
+        if (attempts[key].intValue != allowed) {
+            attempts[key] = @(allowed);
+            saveStoreIndex(indexPath, index);
+        }
+        return false;
+    }
+    attempts[key] = @(made);
+    return saveStoreIndex(indexPath, index);
+}
+
+// Forgets an item's failed stitches once it stitches cleanly, under g_mutex. Costs one access()
+// when there is no index, which is the normal case.
+static void forgetStitchAttempts(NSString *table, const char *itemID,
+                                 const KSCrashReportStoreCConfiguration *const config)
+{
+    char indexPath[KSCRS_MAX_PATH_LENGTH];
+    if (itemID == NULL || !getStoreIndexPath(config, indexPath, sizeof(indexPath)) || access(indexPath, F_OK) != 0) {
+        return;
+    }
+    KSStoreIndex *index = loadStoreIndex(indexPath);
+    NSString *key = @(itemID);
+    if (index[table][key] != nil) {
+        [index[table] removeObjectForKey:key];
+        saveStoreIndex(indexPath, index);
+    }
+}
+
+bool kscrs_keepRunSummaryAfterStitchFailure(const char *runID,
+                                            const KSCrashReportStoreCConfiguration *const configuration)
+{
+    if (configuration == NULL) {
+        return false;
+    }
+    pthread_mutex_lock(&g_mutex);
+    bool keep;
+    @autoreleasepool {
+        keep = keepAfterStitchFailure(kStoreIndexRunAttempts, runID, configuration);
+    }
+    pthread_mutex_unlock(&g_mutex);
+    return keep;
+}
+
+void kscrs_forgetRunSummaryStitchAttempts(const char *runID,
+                                          const KSCrashReportStoreCConfiguration *const configuration)
+{
+    if (configuration == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&g_mutex);
+    @autoreleasepool {
+        forgetStitchAttempts(kStoreIndexRunAttempts, runID, configuration);
+    }
+    pthread_mutex_unlock(&g_mutex);
+}
+
+// KSCrash's own stitchers, in the order they run, ahead of every plugin's. Watchdog comes last:
+// its stitch can rewrite the report's type and must see every other built-in's data.
+static const char *const g_builtInStitchOrder[] = {
+    KSCrashMonitorID_Lifecycle, KSCrashMonitorID_Resource, KSCrashMonitorID_System,
+    KSCRS_MONITOR_ID_USERINFO,  KSCrashMonitorID_Watchdog,
+};
+
+// Twice the position in the list, so a built-in missing from it can sit between two that are.
+static size_t builtInStitchRank(const KSCrashStitchableMonitor *monitor)
+{
+    const size_t count = sizeof(g_builtInStitchOrder) / sizeof(g_builtInStitchOrder[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (strncmp(g_builtInStitchOrder[i], monitor->monitorId, KSCRASH_MONITOR_ID_MAX_LENGTH) == 0) {
+            return 2 * i;
+        }
+    }
+    // A built-in missing from the list runs just before Watchdog, in id order, so Watchdog still
+    // sees its data.
+    return 2 * (count - 1) - 1;
+}
+
+// The fixed stitch order (stitching.instructions.md, "The stitch priority is removed"): built-ins
+// first, in the list above, then plugins in id order. A plugin registered under a built-in's id is
+// still a plugin: the registry's kind decides, not the name.
 // Compares copies, not registry pointers: the stitch loops copy each monitor by value, so no
 // registry pointer is held across the whole readdir/sort/stitch walk, where a removal (which a
 // test can make) would leave it dangling.
-static int compareMonitorPriority(const void *a, const void *b)
+static int compareStitchOrder(const void *a, const void *b)
 {
     const KSCrashStitchableMonitor *ma = (const KSCrashStitchableMonitor *)a;
     const KSCrashStitchableMonitor *mb = (const KSCrashStitchableMonitor *)b;
-    if (ma->api.priority != mb->api.priority) {
-        return ma->api.priority < mb->api.priority ? -1 : 1;
+    if (ma->isBuiltIn != mb->isBuiltIn) {
+        return ma->isBuiltIn ? -1 : 1;
+    }
+    if (ma->isBuiltIn) {
+        size_t ra = builtInStitchRank(ma);
+        size_t rb = builtInStitchRank(mb);
+        if (ra != rb) {
+            return ra < rb ? -1 : 1;
+        }
     }
     return strncmp(ma->monitorId, mb->monitorId, KSCRASH_MONITOR_ID_MAX_LENGTH);
 }
 
-// Apply one monitor's stitch, returning the (possibly replaced) report.
-static NSDictionary *applyStitch(NSDictionary *report, const KSCrashStitchableMonitor *monitor, const char *sidecarPath,
-                                 KSCrashSidecarScope scope, bool *stitchFailed)
+void kscrs_sortForStitching(KSCrashStitchableMonitor *monitors, size_t count)
+{
+    qsort(monitors, count, sizeof(*monitors), compareStitchOrder);
+}
+
+// A monitor's stitch failed in a way a later try could get past.
+static void noteStitchFailure(const KSCrashStitchableMonitor *monitor, KSCrashSidecarScope scope, bool *stitchFailed)
+{
+    if (scope == KSCrashSidecarScopeFinal) {
+        // No sidecar was read, so there is nothing a retry could get past: a
+        // failure here is a monitor with nothing to say (one written to the
+        // contract that always handed it a path, say). Treating it as one would
+        // block finalization of every report, and the watchdog deletes a
+        // recovered hang report whose finalization fails.
+        return;
+    }
+    KSLOG_ERROR(@"The %s stitch failed", monitor->monitorId);
+    if (stitchFailed != NULL) {
+        *stitchFailed = true;
+    }
+}
+
+// Containers already open where a monitor's data lands: the report root and monitor_data.
+#define KSCRS_MONITOR_DATA_DEPTH 2
+
+// The report with `data`'s members set over `monitor_data.<monitorId>`. A monitor_data or section
+// that is not an object is replaced by one.
+static NSDictionary *placeMonitorData(NSDictionary *report, NSString *monitorId, NSDictionary *data)
+{
+    NSMutableDictionary *result = [report mutableCopy];
+    NSMutableDictionary *monitorData = ksstitch_object(result, KSCrashField_MonitorData);
+    NSMutableDictionary *section = ksstitch_object(monitorData, monitorId);
+    [section addEntriesFromDictionary:data];
+    return result;
+}
+
+static NSDictionary *applyStitchData(NSDictionary *report, const KSCrashStitchableMonitor *monitor,
+                                     const char *sidecarPath, KSCrashSidecarScope scope, bool *stitchFailed)
+{
+    const KSCrashMonitorAPI *api = &monitor->api;
+    KSCrashStitchPayload payload = { 0 };
+    NSDictionary *result = report;
+    // The walk runs under the store mutex; an exception unwinding through the C frames above
+    // would leave it locked forever. The callback and the placement both stay inside.
+    @try {
+        if (!api->stitchData((__bridge CFDictionaryRef)report, sidecarPath, scope, &payload, api->context)) {
+            noteStitchFailure(monitor, scope, stitchFailed);
+        } else if (payload.json != NULL) {
+            NSString *monitorId = [NSString stringWithUTF8String:monitor->monitorId];
+            id data = ksstitch_containerFromJSON(payload.json, payload.length, KSCRS_MONITOR_DATA_DEPTH);
+            if (monitorId != nil && [data isKindOfClass:[NSDictionary class]]) {
+                result = placeMonitorData(report, monitorId, data);
+            } else {
+                KSLOG_ERROR(@"The %s stitch handed back data a report cannot carry; adding nothing",
+                            monitor->monitorId);
+            }
+        }
+    } @catch (NSException *exception) {
+        KSLOG_ERROR(@"Stitch callback for %s threw %@: %@", monitor->monitorId, exception.name, exception.reason);
+        result = report;
+        noteStitchFailure(monitor, scope, stitchFailed);
+    }
+    free(payload.json);
+    return result;
+}
+
+static id identityField(NSDictionary *report, NSString *key)
+{
+    id section = report[KSCrashField_Report];
+    return [section isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)section objectForKey:key] : nil;
+}
+
+// Whether an edit left the report the same report: code after the stitch decides by these which
+// report it is, which run it belongs to and who wrote it.
+static bool keepsIdentity(NSDictionary *before, NSDictionary *after)
+{
+    for (NSString *key in @[ KSCrashField_ID, KSCrashField_RunID, KSCrashField_MonitorId ]) {
+        id was = identityField(before, key);
+        id is = identityField(after, key);
+        if (was == nil && is == nil) {
+            continue;
+        }
+        if (was == nil || ![was isEqual:is]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static NSDictionary *applyEdit(NSDictionary *report, const KSCrashStitchableMonitor *monitor, const char *sidecarPath,
+                               KSCrashSidecarScope scope, bool *stitchFailed)
 {
     const KSCrashMonitorAPI *api = &monitor->api;
     CFDictionaryRef stitched = NULL;
     @try {
-        stitched = api->createStitchedReport((__bridge CFDictionaryRef)report, sidecarPath, scope, api->context);
+        stitched = api->createEditedReport((__bridge CFDictionaryRef)report, sidecarPath, scope, api->context);
     } @catch (NSException *exception) {
-        // The walk runs under the store mutex; an exception unwinding through the C frames
-        // above would leave it locked forever. Contain the callback and count it as a
-        // stitch failure instead.
+        // See applyStitchData: nothing may unwind with the store mutex held.
         KSLOG_ERROR(@"Stitch callback for %s threw %@: %@", monitor->monitorId, exception.name, exception.reason);
         stitched = NULL;
     }
-    if (stitched != NULL) {
-        return (__bridge_transfer NSDictionary *)stitched;
-    }
-    if (scope == KSCrashSidecarScopeFinal) {
-        // No sidecar was read, so there is nothing a retry could get past: a
-        // NULL here is a monitor with nothing to say (one written to the
-        // contract that always handed it a path, say), not a failure. Treating
-        // it as one would block finalization of every report, and the watchdog
-        // deletes a recovered hang report whose finalization fails.
+    if (stitched == NULL) {
+        noteStitchFailure(monitor, scope, stitchFailed);
         return report;
     }
-    if (stitchFailed != NULL) {
-        *stitchFailed = true;
+    NSDictionary *edited = (__bridge_transfer NSDictionary *)stitched;
+    if (![edited isKindOfClass:[NSDictionary class]] || !keepsIdentity(report, edited)) {
+        // The same report gives the same edit next time, so this is nothing to add, not a retry.
+        KSLOG_ERROR(@"The %s stitch changed the report's identity; keeping the report as it was", monitor->monitorId);
+        return report;
     }
-    return report;
+    return edited;
 }
 
-// Resolve one sidecar directory entry to its monitor, or NULL when the entry doesn't name a
-// registered monitor with a stitchable sidecar. `reportID` is only meaningful for the report scope.
-// `monitorId` receives the id the monitor was looked up by.
-typedef const KSCrashMonitorAPI *(*SidecarMonitorForEntryFunc)(const struct dirent *ent,
-                                                               const KSCrashReportStoreCConfiguration *config,
-                                                               const char *reportID, char *monitorId,
-                                                               size_t monitorIdSize);
+// Apply one monitor's stitch, returning the (possibly replaced) report. A monitor's own data is
+// placed first, so its edit sees it.
+static NSDictionary *applyStitch(NSDictionary *report, const KSCrashStitchableMonitor *monitor, const char *sidecarPath,
+                                 KSCrashSidecarScope scope, bool *stitchFailed)
+{
+    NSDictionary *result = report;
+    if (monitor->api.stitchData != NULL) {
+        result = applyStitchData(result, monitor, sidecarPath, scope, stitchFailed);
+    }
+    if (monitor->api.createEditedReport != NULL) {
+        result = applyEdit(result, monitor, sidecarPath, scope, stitchFailed);
+    }
+    return result;
+}
+
+// Resolve one sidecar directory entry to its monitor, or false when the entry doesn't name a
+// registered monitor that stitches. `out` receives a copy of the monitor.
+typedef bool (*SidecarMonitorForEntryFunc)(const struct dirent *ent, KSCrashStitchableMonitor *out);
 
 // Report-scope entries are monitor directory names. Whether the monitor has a sidecar for
 // this particular report is decided where the path is built, in the stitch loop.
-static const KSCrashMonitorAPI *reportSidecarMonitorForEntry(const struct dirent *ent,
-                                                             __unused const KSCrashReportStoreCConfiguration *config,
-                                                             __unused const char *reportID, char *monitorId,
-                                                             size_t monitorIdSize)
+static bool reportSidecarMonitorForEntry(const struct dirent *ent, KSCrashStitchableMonitor *out)
 {
-    const KSCrashMonitorAPI *api = kscm_getMonitor(ent->d_name);
-    if (api == NULL || api->createStitchedReport == NULL) {
-        return NULL;
-    }
-    strlcpy(monitorId, ent->d_name, monitorIdSize);
-    return api;
+    return kscm_copyStitchableMonitor(ent->d_name, out);
 }
 
 // Run-scope entries are `<monitorId>.ksscr` files inside the run's directory.
-static const KSCrashMonitorAPI *runSidecarMonitorForEntry(const struct dirent *ent,
-                                                          __unused const KSCrashReportStoreCConfiguration *config,
-                                                          __unused const char *reportID, char *monitorId,
-                                                          size_t monitorIdSize)
+static bool runSidecarMonitorForEntry(const struct dirent *ent, KSCrashStitchableMonitor *out)
 {
     // Strip .ksscr extension to get monitorId
     const char *dot = strrchr(ent->d_name, '.');
     if (dot == NULL || strncmp(dot, ".ksscr", sizeof(".ksscr")) != 0) {
-        return NULL;
+        return false;
     }
     size_t nameLen = (size_t)(dot - ent->d_name);
-    if (nameLen == 0 || nameLen >= monitorIdSize) {
-        return NULL;
+    char monitorId[KSCRASH_MONITOR_ID_MAX_LENGTH];
+    if (nameLen == 0 || nameLen >= sizeof(monitorId)) {
+        return false;
     }
     memcpy(monitorId, ent->d_name, nameLen);
     monitorId[nameLen] = '\0';
+    return kscm_copyStitchableMonitor(monitorId, out);
+}
 
-    const KSCrashMonitorAPI *api = kscm_getMonitor(monitorId);
-    if (api == NULL || api->createStitchedReport == NULL) {
-        return NULL;
+// Where the walk finds each monitor's sidecar. `config` is NULL in the final pass, which has none.
+typedef struct {
+    KSCrashSidecarScope scope;
+    const KSCrashReportStoreCConfiguration *config;
+    const char *reportID;
+    const char *runID;
+} StitchPass;
+
+// The monitor's sidecar for this pass, or false when it has none (absence is not a failure).
+static bool sidecarPathForMonitor(const StitchPass *pass, const KSCrashStitchableMonitor *monitor, char *path,
+                                  size_t pathSize)
+{
+    bool built =
+        pass->scope == KSCrashSidecarScopeReport
+            ? buildReportSidecarFilePath(pass->config->reportSidecarsPath, monitor->monitorId, pass->reportID, path,
+                                         pathSize)
+            : buildRunSidecarFilePath(pass->config->runSidecarsPath, pass->runID, monitor->monitorId, path, pathSize);
+    // Run-scope entries were listed from the run's own directory, so the file exists there by
+    // construction; the check is cheap either way.
+    return built && access(path, F_OK) == 0;
+}
+
+// The groups of the fixed order, run one after the other in every pass.
+typedef enum {
+    StitchGroupBuiltIns,
+    StitchGroupPluginData,
+    StitchGroupPluginEdits,
+} StitchGroup;
+
+// Runs a pass's stitches in the fixed order over `monitors`, already sorted by compareStitchOrder:
+// KSCrash's own first, then every plugin's stitchData, then every plugin's createEditedReport, so
+// an edit sees every plugin's data and nothing after it overrides the edit.
+static NSDictionary *applyStitchesInOrder(NSDictionary *report, const KSCrashStitchableMonitor *monitors, size_t count,
+                                          const StitchPass *pass, bool *stitchFailed)
+{
+    NSDictionary *result = report;
+    for (StitchGroup group = StitchGroupBuiltIns; group <= StitchGroupPluginEdits; group++) {
+        for (size_t i = 0; i < count; i++) {
+            KSCrashStitchableMonitor monitor = monitors[i];
+            if (monitor.isBuiltIn != (group == StitchGroupBuiltIns)) {
+                continue;
+            }
+            if (group == StitchGroupPluginData) {
+                monitor.api.createEditedReport = NULL;
+            } else if (group == StitchGroupPluginEdits) {
+                monitor.api.stitchData = NULL;
+            }
+            if (monitor.api.stitchData == NULL && monitor.api.createEditedReport == NULL) {
+                continue;
+            }
+            char sidecarPath[KSCRS_MAX_PATH_LENGTH];
+            const char *path = NULL;
+            if (pass->config != NULL) {
+                if (!sidecarPathForMonitor(pass, &monitor, sidecarPath, sizeof(sidecarPath))) {
+                    continue;
+                }
+                path = sidecarPath;
+            }
+            result = applyStitch(result, &monitor, path, pass->scope, stitchFailed);
+        }
     }
-    return api;
+    return result;
 }
 
 // Shared stitch skeleton for both sidecar scopes. Takes ownership of `dir` (always closes it),
-// collects each entry's monitor via `monitorForEntry`, sorts by priority, and applies the
-// stitches. `reportID` drives the report scope's sidecar paths, `runID` the run scope's.
+// collects each entry's monitor via `monitorForEntry`, sorts them into the fixed order, and
+// applies the stitches. `reportID` drives the report scope's sidecar paths, `runID` the run
+// scope's.
 static NSDictionary *stitchSidecarsIntoReport(NSDictionary *report, DIR *dir, KSCrashSidecarScope scope,
                                               const KSCrashReportStoreCConfiguration *const config,
                                               const char *reportID, const char *runID,
@@ -487,9 +822,8 @@ static NSDictionary *stitchSidecarsIntoReport(NSDictionary *report, DIR *dir, KS
         if (ent->d_name[0] == '.') {
             continue;
         }
-        char monitorId[KSCRASH_MONITOR_ID_MAX_LENGTH];
-        const KSCrashMonitorAPI *api = monitorForEntry(ent, config, reportID, monitorId, sizeof(monitorId));
-        if (api == NULL) {
+        KSCrashStitchableMonitor monitor;
+        if (!monitorForEntry(ent, &monitor)) {
             continue;
         }
         if (count >= KSCRS_MAX_STITCHES) {
@@ -502,52 +836,25 @@ static NSDictionary *stitchSidecarsIntoReport(NSDictionary *report, DIR *dir, KS
             }
             break;
         }
-        monitors[count].api = *api;
-        strlcpy(monitors[count].monitorId, monitorId, sizeof(monitors[count].monitorId));
-        count++;
+        monitors[count++] = monitor;
     }
     closedir(dir);
 
-    qsort(monitors, count, sizeof(*monitors), compareMonitorPriority);
-    NSDictionary *result = report;
-    for (size_t i = 0; i < count; i++) {
-        const KSCrashStitchableMonitor *monitor = &monitors[i];
-        const char *monitorId = monitor->monitorId;
-        char sidecarPath[KSCRS_MAX_PATH_LENGTH];
-        bool builtPath =
-            scope == KSCrashSidecarScopeReport
-                ? buildReportSidecarFilePath(config->reportSidecarsPath, monitorId, reportID, sidecarPath,
-                                             sizeof(sidecarPath))
-                : buildRunSidecarFilePath(config->runSidecarsPath, runID, monitorId, sidecarPath, sizeof(sidecarPath));
-        if (!builtPath) {
-            continue;
-        }
-        // A monitor with no sidecar for this report has nothing to stitch; absence is not a
-        // stitch failure. (Run-scope entries were listed from the run's own directory, so the
-        // file exists there by construction; the check is cheap either way.)
-        if (access(sidecarPath, F_OK) != 0) {
-            continue;
-        }
-        result = applyStitch(result, monitor, sidecarPath, scope, stitchFailed);
-    }
-    return result;
+    kscrs_sortForStitching(monitors, count);
+    StitchPass pass = { .scope = scope, .config = config, .reportID = reportID, .runID = runID };
+    return applyStitchesInOrder(report, monitors, count, &pass, stitchFailed);
 }
 
-// The final pass: after all sidecar stitching, every registered monitor implementing
-// createStitchedReport gets one call with no sidecar, in (priority, id) order. The last
-// chance to modify a report before it is handed out; a monitor draws on the report itself
-// (e.g. the corpse monitor's embedded snapshot). Monitors with nothing to add return the
-// input retained, the unhandled-scope convention.
+// The final pass: after all sidecar stitching, every registered monitor that stitches gets one
+// call with no sidecar, in the fixed order. The last chance to modify a report before it is
+// handed out; a monitor draws on the report itself (e.g. the corpse monitor's embedded snapshot).
 static NSDictionary *stitchFinalPassIntoReport(NSDictionary *report, bool *stitchFailed)
 {
     KSCrashStitchableMonitor monitors[KSCRS_MAX_STITCHES];
     size_t count = kscm_copyStitchableMonitors(monitors, KSCRS_MAX_STITCHES);
-    qsort(monitors, count, sizeof(*monitors), compareMonitorPriority);
-    NSDictionary *result = report;
-    for (size_t i = 0; i < count; i++) {
-        result = applyStitch(result, &monitors[i], NULL, KSCrashSidecarScopeFinal, stitchFailed);
-    }
-    return result;
+    kscrs_sortForStitching(monitors, count);
+    StitchPass pass = { .scope = KSCrashSidecarScopeFinal, .config = NULL };
+    return applyStitchesInOrder(report, monitors, count, &pass, stitchFailed);
 }
 
 static NSDictionary *stitchReportSidecarsIntoReport(NSDictionary *report, const char *reportID,
@@ -986,14 +1293,30 @@ static char *readReportAtPath(const char *path, const char *reportID,
 
         // Finalized reports already went through stitching, so skip it.
         if (!isReportFinalized(report)) {
+            bool stitchFailed = false;
             if (config != NULL) {
                 // Run sidecars first so per-report data can override per-run data
-                report = stitchRunSidecarsIntoReport(report, config, NULL);
+                report = stitchRunSidecarsIntoReport(report, config, &stitchFailed);
                 if (reportID != NULL) {
-                    report = stitchReportSidecarsIntoReport(report, reportID, config, NULL);
+                    report = stitchReportSidecarsIntoReport(report, reportID, config, &stitchFailed);
                 }
             }
-            report = stitchFinalPassIntoReport(report, NULL);
+            report = stitchFinalPassIntoReport(report, &stitchFailed);
+            // A stitch can fail for a reason a later send gets past, so the report stays on disk
+            // to be read again rather than going out without that monitor's data for good. Only
+            // for maxStitchAttempts sends, though: a failure that never clears would otherwise
+            // keep the report from ever being sent.
+            if (stitchFailed) {
+                if (keepAfterStitchFailure(kStoreIndexReportAttempts, reportID, config)) {
+                    KSLOG_ERROR(@"A stitch failed for the report at %s; it is read again later", path);
+                    setReadStatus(status, KSCrashReportReadStatusStitchFailed);
+                    return NULL;
+                }
+                KSLOG_ERROR(@"A stitch failed for the report at %s on its last try; sending it without that data",
+                            path);
+            } else {
+                forgetStitchAttempts(kStoreIndexReportAttempts, reportID, config);
+            }
         }
 
         // Encode once at the bottom
@@ -1086,7 +1409,9 @@ bool kscrs_finalizeReport(const char *reportPath, const char *reportID)
             return false;
         }
 
-        // Set finalized flag directly on the dict
+        // The mark goes in the report, written with the stitched data in the same rename, so the
+        // two cannot disagree (stitching.instructions.md, "What lives in a report and what lives
+        // in the store's index").
         NSMutableDictionary *finalDict;
         if ([report isKindOfClass:[NSMutableDictionary class]]) {
             finalDict = (NSMutableDictionary *)report;
@@ -1492,6 +1817,80 @@ void kscrs_removeAbandonedTakeIns(const KSCrashReportStoreCConfiguration *const 
     removeAbandonedFiles(configuration, KSCRS_REPORT_STAGING_SUFFIX, sizeof(KSCRS_REPORT_STAGING_SUFFIX) - 1);
 }
 
+// The ids of the reports in the store, or nil when the store cannot be listed.
+static NSSet<NSString *> *presentReportIDs(const KSCrashReportStoreCConfiguration *const config)
+{
+    ReportName *names = NULL;
+    int count = listReportNames(&names, config);
+    if (count < 0) {
+        return nil;
+    }
+    NSMutableSet<NSString *> *present = [NSMutableSet setWithCapacity:(NSUInteger)count];
+    for (int i = 0; i < count; i++) {
+        char reportID[KSID_SIZE];
+        if (kscrs_parseReportFilename(names[i].name, reportID)) {
+            [present addObject:@(reportID)];
+        }
+    }
+    free(names);
+    return present;
+}
+
+// The run ids of the summaries in the store, lowercased as the send names them, or nil when they
+// cannot all be read.
+static NSSet<NSString *> *presentRunIDs(const KSCrashReportStoreCConfiguration *const config)
+{
+    if (config->runSummariesPath == NULL) {
+        return [NSSet set];
+    }
+    NSSet<NSString *> *runIDs = summaryReferencedRunIDs(config->runSummariesPath);
+    if (runIDs == nil) {
+        return nil;
+    }
+    NSMutableSet<NSString *> *present = [NSMutableSet setWithCapacity:runIDs.count];
+    for (NSString *runID in runIDs) {
+        [present addObject:runID.lowercaseString];
+    }
+    return present;
+}
+
+// Drops the index's entries for items no longer in the store. Reports and summaries leave by
+// several paths (sent, deleted, pruned, deleted all), and sweeping here, under g_mutex, covers
+// every one of them without each having to know about the index. A table is skipped when its items
+// cannot be listed: an entry judged stale on a partial listing would hand an item its tries back.
+static void removeStaleIndexEntries(const KSCrashReportStoreCConfiguration *const config)
+{
+    char indexPath[KSCRS_MAX_PATH_LENGTH];
+    if (!getStoreIndexPath(config, indexPath, sizeof(indexPath)) || access(indexPath, F_OK) != 0) {
+        return;
+    }
+    @autoreleasepool {
+        KSStoreIndex *index = loadStoreIndex(indexPath);
+        bool changed = false;
+        for (NSString *table in index.allKeys) {
+            NSMutableDictionary<NSString *, NSNumber *> *attempts = index[table];
+            if (attempts.count == 0) {
+                continue;
+            }
+            NSSet<NSString *> *present =
+                [table isEqualToString:kStoreIndexRunAttempts] ? presentRunIDs(config) : presentReportIDs(config);
+            if (present == nil) {
+                continue;
+            }
+            for (NSString *itemID in attempts.allKeys) {
+                if (![present containsObject:itemID]) {
+                    [attempts removeObjectForKey:itemID];
+                    changed = true;
+                }
+            }
+        }
+        // An index that records nothing (one that no longer decodes, say) is removed too.
+        if (changed || (index[kStoreIndexReportAttempts].count == 0 && index[kStoreIndexRunAttempts].count == 0)) {
+            saveStoreIndex(indexPath, index);
+        }
+    }
+}
+
 void kscrs_reclaimAbandonedFiles(const KSCrashReportStoreCConfiguration *const configuration)
 {
     if (configuration == NULL) {
@@ -1502,6 +1901,7 @@ void kscrs_reclaimAbandonedFiles(const KSCrashReportStoreCConfiguration *const c
     // hold it for their temporary file's whole life. Swept apart from the run data reclaim, which
     // skips when it has no run id or cannot list the reports: an abandoned write needs neither.
     removeAbandonedFiles(configuration, KSCRS_REPORT_WRITE_SUFFIX, sizeof(KSCRS_REPORT_WRITE_SUFFIX) - 1);
+    removeStaleIndexEntries(configuration);
     reclaimOrphanedRunData(configuration);
     pthread_mutex_unlock(&g_mutex);
 }

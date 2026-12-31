@@ -42,7 +42,9 @@ extension Store {
     /// when an existing `.run`, `.sessions`, or UserInfo sidecar is temporarily
     /// unreadable, so the send surfaces the held summary as a kept item.
     /// An absent `.sessions` means empty records; an absent, empty, or
-    /// unrecoverably corrupt sidecar means nil metadata.
+    /// unrecoverably corrupt sidecar means nil metadata. A summary whose
+    /// `.sessions` or sidecar stays unreadable is kept for `maxStitchAttempts`
+    /// reads, and the last one returns it without that data.
     ///
     /// A snapshot can go stale (a concurrent send may deliver and delete a
     /// run after it was captured); a stale or artifact-only run reads as nil
@@ -62,9 +64,33 @@ extension Store {
         // metadata), but an UNREADABLE file means the data is unknown, not
         // absent: delivering would ship an incomplete summary and then delete
         // the intact file, so the run is held back until a later send can
-        // read the missing data.
-        let merged = try mergingSessions(into: summary, for: run)
-        return try stitchingMetadata(into: merged, for: run)
+        // read the missing data. Only for maxStitchAttempts sends, as with a
+        // report: a failure that never clears would otherwise keep the
+        // summary from ever being sent, until the summary cap pushed it out.
+        var stitched = summary
+        var stitchFailed = false
+        do {
+            stitched = try mergingSessions(into: stitched, for: run)
+        } catch RunSummaryReadError.stitchFailed {
+            stitchFailed = true
+        }
+        do {
+            stitched = try stitchingMetadata(into: stitched, for: run)
+        } catch RunSummaryReadError.stitchFailed {
+            stitchFailed = true
+        }
+        guard stitchFailed else {
+            runStitchAttempts.forget(run.runID)
+            return stitched
+        }
+        if runStitchAttempts.keepAfterFailure(run.runID) {
+            os_log(.error, "A stitch failed for run summary %{public}@; it is read again later", run.runID.description)
+            throw RunSummaryReadError.stitchFailed
+        }
+        os_log(
+            .error, "A stitch failed for run summary %{public}@ on its last try; sending it without that data",
+            run.runID.description)
+        return stitched
     }
 
     /// Delete this run's own `.run` file. One already gone counts as deleted.
@@ -92,7 +118,7 @@ extension Store {
             throw RunSummaryReadError.stitchFailed
         }
         do {
-            return try JSONDecoder().decode(RunSummary.self, from: data)
+            return try JSONDecoder.forReports().decode(RunSummary.self, from: data)
         } catch {
             os_log(
                 .error, "Undecodable run summary %{public}@: %{public}@", run.runID.description,

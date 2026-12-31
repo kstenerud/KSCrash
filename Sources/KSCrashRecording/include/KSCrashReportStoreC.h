@@ -114,6 +114,13 @@ typedef enum {
     /** The report file was read but does not hold a JSON report object, so it
      * cannot be stitched or delivered. Reading it again gives the same answer. */
     KSCrashReportReadStatusUndecodable,
+
+    /** A monitor's stitch failed for a reason a later read can get past, such as
+     * a sidecar that could not be read right now. The report on disk is
+     * unchanged, and reading it again may succeed. A report is kept this way for
+     * at most `maxStitchAttempts` reads; the last one returns it without the
+     * failing monitors' data. */
+    KSCrashReportReadStatusStitchFailed,
 } KSCrashReportReadStatus;
 
 /** Read a report.
@@ -124,7 +131,8 @@ typedef enum {
  * @param configuration The store configuretion (e.g. reports path, app name etc).
  * @param status Why a NULL was returned (may be NULL).
  *
- * @return The NULL terminated report, or NULL if it could not be read or is not a report.
+ * @return The NULL terminated report, or NULL if it could not be read, is not a
+ *         report, or a stitch failed for a reason a later read can get past.
  */
 char *kscrs_readReport(const char *reportID, const KSCrashReportStoreCConfiguration *const configuration,
                        KSCrashReportReadStatus *status);
@@ -136,7 +144,9 @@ char *kscrs_readReport(const char *reportID, const KSCrashReportStoreCConfigurat
  *
  * @param path The full path to the report.
  *
- * @return The NULL terminated report, or NULL if not found.
+ * @return The NULL terminated report, or NULL if not found. A stitch that fails is
+ *         not tried again here, since a report outside the store has no attempts to
+ *         count: the report comes back without the failing monitors' data.
  */
 char *kscrs_readReportAtPath(const char *path);
 
@@ -246,6 +256,26 @@ bool kscrs_getReportSidecarFilePath(const char *monitorId, const char *name, con
  * @param configuration The store configuration. NULL does nothing.
  */
 void kscrs_reclaimAbandonedFiles(const KSCrashReportStoreCConfiguration *const configuration);
+
+/** Count one more failed stitch for a run summary.
+ *
+ * A summary is kept for at most `maxStitchAttempts` reads; the last one sends it without the data
+ * that failed to stitch, as does every read after it.
+ *
+ * @param runID The run's id, in its lowercase text form.
+ * @param configuration The store configuration.
+ * @return true to keep the summary for another try; false to send it without that data.
+ */
+bool kscrs_keepRunSummaryAfterStitchFailure(const char *runID,
+                                            const KSCrashReportStoreCConfiguration *const configuration);
+
+/** Forget a run summary's failed stitches, once it has stitched cleanly.
+ *
+ * @param runID The run's id, in its lowercase text form.
+ * @param configuration The store configuration.
+ */
+void kscrs_forgetRunSummaryStitchAttempts(const char *runID,
+                                          const KSCrashReportStoreCConfiguration *const configuration);
 
 /** What happened to a report offered to the store. */
 typedef enum {

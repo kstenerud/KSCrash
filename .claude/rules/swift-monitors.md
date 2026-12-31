@@ -47,12 +47,11 @@ what `.plugin` calls under the hood.
 ## The protocol
 
 ```swift
-public protocol CrashMonitor: AnyObject {
+public protocol CrashMonitor: AnyObject, Sendable {
     associatedtype EventPayload = Void    // typed per-event payload; Void when unused
     associatedtype Configuration = Void   // whatever the monitor needs at creation; Void when nothing
     static var id: String { get }
     static var flags: MonitorFlags { get }        // default .plugin
-    static var stitchPriority: Int { get }        // default 0
 
     init(host: MonitorHost<EventPayload>, configuration: Configuration)
 
@@ -69,20 +68,28 @@ public protocol ReportSectionWriting: CrashMonitor {
 }
 
 public protocol ReportStitching: CrashMonitor {
-    func stitchedReport(_ report: [String: Any], sidecarURL: URL?,
-                        scope: SidecarScope) throws -> [String: Any]  // throw = stitch error
-                                                                      // sidecarURL is nil for .final (the post-sidecar
-                                                                      // pass over every stitching monitor, priority order)
+    func stitchData(_ context: StitchContext) throws -> Metadata?   // the monitor's own data, set over
+                                                                    // monitor_data.<id>; nil = nothing to add
+}
+
+public protocol ReportEditing: CrashMonitor {
+    func editReport(_ report: inout ReportPatch, _ context: StitchContext) throws   // the whole report
 }
 ```
 
-**The two report-producing callbacks are conformances, not defaulted methods, and that is
+`StitchContext` carries the scope, the sidecar's URL (nil for `.final`, the post-sidecar pass over
+every stitching monitor), the report's id and run id, and `report()`, the report as stitched so far,
+decoded on first use. A throw from either is nothing to add (an edit's patch is discarded), except
+`StitchError.tryAgain`, which asks the store for another try. The rules and their reasons are under
+"The stitch protocols" in `.github/instructions/stitching.instructions.md`.
+
+**The three report-producing callbacks are conformances, not defaulted methods, and that is
 load-bearing twice over.** Swift has no optional protocol requirements, so the alternative is a
 default implementation, and a default cannot distinguish a monitor that meant to implement the
 method and got the signature wrong from one that had nothing to say. The first of those compiles
 clean and writes nothing for the life of the monitor. Second, the C hooks are nullable: the
-bridge leaves `writeInReportSection` or `createStitchedReport` NULL for a monitor that does not
-conform, and both callers already guard on NULL, so a monitor that writes nothing produces no
+bridge leaves `writeInReportSection`, `stitchData` or `createEditedReport` NULL for a monitor that
+does not conform, and every caller already guards on NULL, so a monitor that writes nothing produces no
 key at all (rather than an empty object) and a monitor that does not stitch drops out of every
 stitch pass (rather than retaining and returning the report unchanged on each one). Conformance
 is checked once in `Monitor<M>.init` with a runtime cast; calling through the resulting
@@ -224,7 +231,7 @@ into another's.
 | UI (`UIMonitor`) | Born on this layer; reads UIKit on the main thread |
 | Disk (`DiskMonitor`) | Ported: its event-time free-storage refresh is a C function handed over as `unsafeCallbacks.willHandleEvent` |
 | Boot (`BootMonitor`) | Ported: records the boot time in `allMonitorsDidInstall()` |
-| MetricKit | Ported: `MetricKitMonitor: CrashMonitor` (writes no section and does not stitch, so both its C hooks stay NULL), registered via `MetricKitMonitor.plugin(.init())` (it has a real `Configuration`) |
+| MetricKit | Ported: `MetricKitMonitor: CrashMonitor` (writes no section and does not stitch, so its three report hooks stay NULL), registered via `MetricKitMonitor.plugin(.init())` (it has a real `Configuration`) |
 | Profiler | Not a monitor: a profile is written with `KSCrash.shared.report(.profile, id: .profile, capturing: .snapshot(...))` |
 
 **Module placement**: the layer lives in its own target, `KSCrashMonitorPlugins` (product

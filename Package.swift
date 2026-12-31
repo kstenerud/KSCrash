@@ -540,6 +540,8 @@ let package = Package(
             dependencies: [
                 .target(name: Targets.testTools),
                 .target(name: Targets.monitorPlugins),
+                .target(name: Targets.recordingCore),
+                .target(name: Targets.report),
             ]
         ),
 
