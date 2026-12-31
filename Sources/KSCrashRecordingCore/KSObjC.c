@@ -298,6 +298,7 @@ static int getTaggedNSStringLength(const void *const object)
 
 static int extractTaggedNSString(const void *const object, char *buffer, int bufferLength)
 {
+    unlikely_if(bufferLength <= 0) { return 0; }
     int length = getTaggedNSStringLength(object);
     int copyLength = ((length + 1) > bufferLength) ? (bufferLength - 1) : length;
     uintptr_t payload = getTaggedPayload(object);
@@ -320,11 +321,14 @@ static int extractTaggedNSString(const void *const object, char *buffer, int buf
             buffer[i] = alphabet[index];
         }
     } else {
-        buffer[0] = 0;
+        // No known encoding for longer tagged strings.
+        copyLength = 0;
     }
-    buffer[length] = 0;
+    // Callers advance their write pointer by the return value, so it must count
+    // only what fits in the buffer, never the string's full length.
+    buffer[copyLength] = 0;
 
-    return length;
+    return copyLength;
 }
 #if OBJC_HAVE_TAGGED_POINTERS
 /** Decodes the exponent of a tagged NSDate pointer.
