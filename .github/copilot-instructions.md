@@ -2,6 +2,10 @@
 
 When performing code reviews on this repository, follow these instructions to identify API breaking changes in the KSCrash crash reporting library.
 
+## Settled Decisions Come First
+
+Every review takes the decisions already made into account. Before flagging anything, read the settled decisions of the area: every `.github/instructions/*.instructions.md` file that touches it (not only those whose `applyTo` matches the changed files) and the matching `.claude/rules/*.md` files. Do not flag code that follows a recorded decision, and do not suggest what one rejected. Raise a decision only when the change breaks it: name the file, quote the decision, and say how the change collides with it.
+
 ## Branch Lines: When Breaking Matters At All
 
 Check the pull request's base branch FIRST:

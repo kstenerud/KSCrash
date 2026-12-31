@@ -1,21 +1,36 @@
 # CLAUDE.md
 
-## Know the Repo Before Building or Asking
+## Take Every Earlier Decision Into Account
 
-Know this repo's settled decisions before you propose, build or ask anything. A question
-the repo already answers wastes the maintainer's time, and a design that ignores a
-settled decision is work that gets thrown away.
+Everything done in this repo takes every decision already made into account:
+proposing, designing, building, reviewing, answering a question, filing an issue. A
+question the repo already answers wastes the maintainer's time, a design that ignores a
+settled decision is work that gets thrown away, and a review finding against one is
+noise.
 
-Before designing in an area, read what is already decided about it, on `origin/develop`
+Before working in an area, read what is already decided about it, on `origin/develop`
 (a local checkout can be behind):
 
+- `.github/instructions/*.instructions.md`: the settled decisions of each area, with
+  their reasons. Each names the files it covers in `applyTo`; read every one that
+  touches the area, not only those matching the files you edit.
+- `.claude/rules/`: how each subsystem works and the rules it keeps. These load only
+  when you touch a matching file, so a design discussion or a review never sees them
+  unless you read them.
 - `docs/wiki/`: what 3.0 does and why. Start with `Whats-New-in-KSCrash-3.0.md` and
   `Install-Modes-and-Report-Areas.md`.
 - `docs/design/` and `docs/plans/`: designs and their rulings.
-- `.claude/rules/`: these load only when you touch a matching file, so a design
-  discussion never sees them. Read the ones for the area you are designing in.
 - Open PRs and issues in the area (`gh pr list`, `gh issue list`): work in flight
   changes what is missing.
+
+What taking them into account means:
+
+- Do not propose what a decision rejected, and do not flag what one accepts on purpose.
+- Raise a decision only when the work breaks it or depends on it in a way that fails:
+  name the file, quote the decision, and say how the work collides with it.
+- When two records disagree, say which says what rather than silently picking one.
+- An agent or reviewer you brief starts with none of this: tell it to read these
+  places and hold to the same rules.
 
 Ask only what none of these answer, and say what you read. When something you read
 seems to answer the question but you are not sure it applies, confirming is fine: say
