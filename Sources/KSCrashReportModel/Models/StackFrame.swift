@@ -32,6 +32,10 @@ public struct StackFrame: Codable, Sendable, Equatable {
     /// older profile frame) does not fail decoding of the entire report.
     public var instructionAddr: UInt64?
 
+    /// "exact" and "normalized" are ready for lookup. Subtract one byte from a nonzero
+    /// "return" for lookup only. Leave absent and unknown kinds unchanged.
+    public var instructionAddrKind: String?
+
     /// Base address of the containing binary image.
     public var objectAddr: UInt64?
 
@@ -49,6 +53,7 @@ public struct StackFrame: Codable, Sendable, Equatable {
 
     public init(
         instructionAddr: UInt64? = nil,
+        instructionAddrKind: String? = nil,
         objectAddr: UInt64? = nil,
         objectName: String? = nil,
         objectUUID: String? = nil,
@@ -56,6 +61,7 @@ public struct StackFrame: Codable, Sendable, Equatable {
         symbolName: String? = nil
     ) {
         self.instructionAddr = instructionAddr
+        self.instructionAddrKind = instructionAddrKind
         self.objectAddr = objectAddr
         self.objectName = objectName
         self.objectUUID = objectUUID
@@ -65,6 +71,7 @@ public struct StackFrame: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case instructionAddr = "instruction_addr"
+        case instructionAddrKind = "instruction_addr_kind"
         case objectAddr = "object_addr"
         case objectName = "object_name"
         case objectUUID = "object_uuid"

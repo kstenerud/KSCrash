@@ -40,6 +40,8 @@ public struct Sample: Sendable {
     /// produced by the unwinder). Length is at most the profiler's `maxFrames`.
     public var addresses: [UInt]
 
+    var startsWithInstructionPointer = false
+
     /// Number of valid addresses captured. Equivalent to `addresses.count`.
     public var addressCount: Int { addresses.count }
 

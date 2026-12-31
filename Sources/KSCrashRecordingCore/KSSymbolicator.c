@@ -58,7 +58,11 @@ uintptr_t kssymbolicator_callInstructionAddress(const uintptr_t returnAddress)
 bool kssymbolicator_symbolicate(KSStackCursor *cursor)
 {
     Dl_info symbolsBuffer;
-    if (ksdl_dladdr(kssymbolicator_callInstructionAddress(cursor->stackEntry.address), &symbolsBuffer)) {
+    uintptr_t pc = cursor->stackEntry.address;
+    if (!cursor->state.isInstructionPointer) {
+        pc = kssymbolicator_callInstructionAddress(pc);
+    }
+    if (ksdl_dladdr(pc, &symbolsBuffer)) {
         cursor->stackEntry.imageAddress = (uintptr_t)symbolsBuffer.dli_fbase;
         cursor->stackEntry.imageName = symbolsBuffer.dli_fname;
         cursor->stackEntry.symbolAddress = (uintptr_t)symbolsBuffer.dli_saddr;

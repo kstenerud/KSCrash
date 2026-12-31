@@ -298,7 +298,7 @@ int ksbt_captureBacktraceWithTruncation(pthread_t thread, uintptr_t *addresses, 
                                                              isTruncated);
 }
 
-bool ksbt_quickSymbolicateAddress(uintptr_t address, struct KSSymbolInformation *result)
+static bool lookupAddress(uintptr_t address, uintptr_t pc, struct KSSymbolInformation *result)
 {
     if (!result) {
         return false;
@@ -308,13 +308,11 @@ bool ksbt_quickSymbolicateAddress(uintptr_t address, struct KSSymbolInformation 
     // This has an atomic check so isn't expensive except for the first call.
     ksdl_init();
 
-    uintptr_t untaggedAddress = kssymbolicator_callInstructionAddress(address);
-
     result->returnAddress = address;
-    result->callInstruction = untaggedAddress;
+    result->callInstruction = pc;
 
     Dl_info info = {};
-    if (ksdl_dladdr(untaggedAddress, &info) == false) {
+    if (ksdl_dladdr(pc, &info) == false) {
         return false;
     }
 
@@ -325,9 +323,19 @@ bool ksbt_quickSymbolicateAddress(uintptr_t address, struct KSSymbolInformation 
     return true;
 }
 
+bool ksbt_quickSymbolicateAddress(uintptr_t address, struct KSSymbolInformation *result)
+{
+    return lookupAddress(address, kssymbolicator_callInstructionAddress(address), result);
+}
+
 bool ksbt_symbolicateAddress(uintptr_t address, struct KSSymbolInformation *result)
 {
-    if (ksbt_quickSymbolicateAddress(address, result) == false) {
+    return ksbt_symbolicateFrame(address, false, result);
+}
+
+bool ksbt_symbolicateFrame(uintptr_t address, bool exact, struct KSSymbolInformation *result)
+{
+    if (!lookupAddress(address, exact ? address : kssymbolicator_callInstructionAddress(address), result)) {
         return false;
     }
 

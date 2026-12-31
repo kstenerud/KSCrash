@@ -125,6 +125,7 @@
 #define ksbt_captureBacktraceWithTruncation KSCRASH_NS(ksbt_captureBacktraceWithTruncation)
 #define ksbt_quickSymbolicateAddress KSCRASH_NS(ksbt_quickSymbolicateAddress)
 #define ksbt_symbolicateAddress KSCRASH_NS(ksbt_symbolicateAddress)
+#define ksbt_symbolicateFrame KSCRASH_NS(ksbt_symbolicateFrame)
 #define kscm_addBuiltInMonitor KSCRASH_NS(kscm_addBuiltInMonitor)
 #define kscm_addPluginMonitor KSCRASH_NS(kscm_addPluginMonitor)
 #define kscm_copyStitchableMonitor KSCRASH_NS(kscm_copyStitchableMonitor)

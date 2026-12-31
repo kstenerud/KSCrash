@@ -244,6 +244,10 @@ struct KSSymbolInformation {
 bool ksbt_symbolicateAddress(uintptr_t address, struct KSSymbolInformation *_Nonnull result)
     CF_SWIFT_NAME(symbolicate(address:result:));
 
+/** Resolve a stopped instruction as-is or a return address at its call site. */
+bool ksbt_symbolicateFrame(uintptr_t address, bool exact, struct KSSymbolInformation *_Nonnull result)
+    CF_SWIFT_NAME(symbolicate(address:exact:result:));
+
 /**
  * Quickly resolves symbol information for a given instruction address.
  *

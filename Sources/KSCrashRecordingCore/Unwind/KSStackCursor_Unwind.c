@@ -423,6 +423,7 @@ static bool advanceCursor(KSStackCursor *cursor)
     }
 
     // First frame: return the current instruction pointer
+    cursor->state.isInstructionPointer = ctx->isFirstFrame;
     if (ctx->isFirstFrame) {
         ctx->isFirstFrame = false;
         ctx->pc = kscpu_instructionAddress(ctx->machineContext);

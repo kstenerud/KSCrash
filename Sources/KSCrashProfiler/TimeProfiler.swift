@@ -349,6 +349,7 @@ struct SampleSlot {
     /// by `samplesInRangeLocked`'s frame loop, but the flag still lets us count
     /// the drop.
     var truncated: Bool = false
+    var startsWithInstructionPointer = false
 }
 
 extension TimeProfiler {
@@ -408,6 +409,8 @@ extension TimeProfiler {
         // Unwind into scratch without holding the publish lock.
         let beginNs = ksdate_uptimeNanoseconds()
         var isTruncated = false
+        // The self capture uses backtrace(), while a suspended target starts at its PC.
+        let startsWithPC = machThread != pthread_mach_thread_np(pthread_self())
         let captured = captureBacktrace(
             machThread: machThread,
             addresses: scratchAddresses,
@@ -427,7 +430,8 @@ extension TimeProfiler {
             slots[slot] = SampleSlot(
                 metadata: SampleMetadata(timestampBeginNs: beginNs, timestampEndNs: endNs),
                 addressCount: Int32(count),
-                truncated: isTruncated
+                truncated: isTruncated,
+                startsWithInstructionPointer: startsWithPC
             )
             if count > 0 {
                 addressPool.advanced(by: slot * maxFrames).update(from: scratchAddresses, count: count)
@@ -517,7 +521,9 @@ extension TimeProfiler {
                 let src = addressPool.advanced(by: slot * maxFrames)
                 dst.baseAddress?.update(from: src, count: n)
             }
-            result.append(Sample(metadata: s.metadata, addresses: addrs))
+            var sample = Sample(metadata: s.metadata, addresses: addrs)
+            sample.startsWithInstructionPointer = s.startsWithInstructionPointer
+            result.append(sample)
         }
 
         return (result, truncatedCount)

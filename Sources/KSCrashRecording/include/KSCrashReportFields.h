@@ -119,6 +119,7 @@ KSCRF_DEFINE_CONSTANT(KSCrashField, LastDeallocObject, lastDeallocObject, "last_
 #pragma mark - Backtrace -
 
 KSCRF_DEFINE_CONSTANT(KSCrashField, InstructionAddr, instructionAddr, "instruction_addr")
+KSCRF_DEFINE_CONSTANT(KSCrashField, InstructionAddrKind, instructionAddrKind, "instruction_addr_kind")
 KSCRF_DEFINE_CONSTANT(KSCrashField, LineOfCode, lineOfCode, "line_of_code")
 KSCRF_DEFINE_CONSTANT(KSCrashField, ObjectAddr, objectAddr, "object_addr")
 KSCRF_DEFINE_CONSTANT(KSCrashField, ObjectName, objectName, "object_name")

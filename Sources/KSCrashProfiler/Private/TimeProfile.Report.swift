@@ -73,11 +73,16 @@ extension TimeProfile {
     /// insertion order rather than sorted, since no reader depends on the order and skipping
     /// the sort avoids an extra pass.
     func profileInfo() -> ProfileInfo {
-        var addrToIdx: [UInt: Int] = [:]
+        // A stopped PC can equal LR even within a single sample.
+        struct Address: Hashable {
+            let value: UInt
+            let exact: Bool
+        }
+        var addrToIdx: [Address: Int] = [:]
         // One unique address per sample is a reasonable starting estimate;
         // the dictionary will grow on its own if the profile has more variety.
         addrToIdx.reserveCapacity(samples.count)
-        var uniqueAddrs: [UInt] = []
+        var uniqueAddrs: [Address] = []
         uniqueAddrs.reserveCapacity(samples.count)
         var profileSamples: [ProfileSample] = []
         profileSamples.reserveCapacity(samples.count)
@@ -86,7 +91,8 @@ extension TimeProfile {
         for sample in samples {
             var idxs: [Int] = []
             idxs.reserveCapacity(sample.addresses.count)
-            for addr in sample.addresses {
+            for (index, value) in sample.addresses.enumerated() {
+                let addr = Address(value: value, exact: index == 0 && sample.startsWithInstructionPointer)
                 if let i = addrToIdx[addr] {
                     idxs.append(i)
                 } else {
@@ -110,9 +116,10 @@ extension TimeProfile {
             // resolve, so reusing one would leak a previous frame's symbol and image into a
             // frame whose address fails to resolve.
             var info = KSCrashRecordingCore.SymbolInformation()
-            _ = symbolicate(address: addr, result: &info)
+            _ = symbolicate(address: addr.value, exact: addr.exact, result: &info)
             return StackFrame(
                 instructionAddr: UInt64(info.callInstruction),
+                instructionAddrKind: addr.exact ? "exact" : "normalized",
                 objectAddr: UInt64(info.imageAddress),
                 objectName: info.imageName.map { URL(fileURLWithPath: String(cString: $0)).lastPathComponent },
                 objectUUID: info.imageUUID.map {

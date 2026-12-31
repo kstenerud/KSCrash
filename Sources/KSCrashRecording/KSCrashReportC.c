@@ -994,6 +994,18 @@ static void writeBacktrace(const KSCrashReportWriter *const writer, const char *
                                                    stackCursor->stackEntry.symbolAddress);
                     }
                     writer->addUIntegerElement(writer, KSCrashField_InstructionAddr, stackCursor->stackEntry.address);
+                    if (stackCursor->state.isInstructionPointer) {
+                        writer->addStringElement(writer, KSCrashField_InstructionAddrKind, "exact");
+                    } else {
+#if defined(__arm__)
+                        // A Thumb return still carries its mode bit. Keep the original without
+                        // promising that a consumer can subtract one directly.
+                        if ((stackCursor->stackEntry.address & 1) == 0)
+#endif
+                        {
+                            writer->addStringElement(writer, KSCrashField_InstructionAddrKind, "return");
+                        }
+                    }
                 }
                 writer->endContainer(writer);
             }

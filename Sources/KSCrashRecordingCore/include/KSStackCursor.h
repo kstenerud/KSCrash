@@ -72,6 +72,9 @@ typedef struct KSStackCursor {
          * maximum depth, so cursors built with different limits agree: hasGivenUp only says the
          * walk hit whatever limit it was given, which is a different question. */
         bool stackOverflow;
+
+        /** Whether this entry is the stopped instruction rather than a return address. */
+        bool isInstructionPointer;
     } state;
 
     /** Reset the cursor back to the beginning. */

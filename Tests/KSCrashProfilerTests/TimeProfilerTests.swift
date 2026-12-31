@@ -882,6 +882,15 @@ final class ProfileReportSectionTests: XCTestCase {
         XCTAssertEqual(section.threads.first?.primary, true)
     }
 
+    func testSamePCAndReturnStayDistinct() {
+        var sample = Sample(addresses: [0x4000, 0x4000, 0x4000])
+        sample.startsWithInstructionPointer = true
+        let section = makeProfile(named: "pc", samples: [sample, sample]).profileInfo()
+        XCTAssertEqual(section.frames.map(\.instructionAddr), [0x4000, 0x3fff])
+        XCTAssertEqual(section.frames.map(\.instructionAddrKind), ["exact", "normalized"])
+        XCTAssertEqual(section.threads.first?.samples.map(\.frames), [[0, 1, 1], [0, 1, 1]])
+    }
+
     func testEachAddressIsOneFrameAndSamplesReferenceFramesByIndex() {
         // Real code addresses, so each resolves to a frame of its own.
         let first = unsafeBitCast(malloc as @convention(c) (Int) -> UnsafeMutableRawPointer?, to: UInt.self)

@@ -68,8 +68,22 @@
     kssc_initWithBacktrace(&cursor, backtrace, 1, 0);
 
     XCTAssertTrue(cursor.advanceCursor(&cursor));
+    XCTAssertFalse(cursor.state.isInstructionPointer);
     XCTAssertTrue(cursor.symbolicate(&cursor));
     return cursor.stackEntry.symbolAddress;
+}
+
+- (void)testExactEntryDoesNotResolveToPrecedingSymbol
+{
+    uintptr_t start = [self symbolStartAddress];
+    KSStackCursor cursor;
+    kssc_initCursor(&cursor, NULL, NULL);
+    cursor.stackEntry.address = start;
+    cursor.state.isInstructionPointer = true;
+    XCTAssertTrue(cursor.symbolicate(&cursor));
+    XCTAssertEqual(cursor.stackEntry.symbolAddress, start);
+    cursor.resetCursor(&cursor);
+    XCTAssertFalse(cursor.state.isInstructionPointer);
 }
 
 /** A frame-pointer-walked return address is the instruction *after* the call, so
