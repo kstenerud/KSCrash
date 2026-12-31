@@ -133,6 +133,48 @@ static KSCrashMonitorAPI g_secondDummyMonitor = {};
     g_secondDummyRunning = false;
 }
 
+#pragma mark - Stitchable Monitor Tests
+
+static CFDictionaryRef dummyEditReport(CFDictionaryRef report, __unused const char *sidecarPath,
+                                       __unused KSCrashSidecarScope scope, __unused void *context)
+{
+    return CFRetain(report);
+}
+
+- (void)testAStitchableMonitorCopyCarriesHowItWasAdded
+{
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    g_dummyMonitor.createEditedReport = dummyEditReport;
+    g_secondDummyMonitor.createEditedReport = dummyEditReport;
+    XCTAssertTrue(kscmr_addBuiltInMonitor(&list, &g_dummyMonitor));
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_secondDummyMonitor));
+
+    KSCrashStitchableMonitor one;
+    XCTAssertTrue(kscmr_copyStitchableMonitor(&list, "Dummy Monitor", &one));
+    XCTAssertTrue(one.isBuiltIn);
+    XCTAssertTrue(kscmr_copyStitchableMonitor(&list, "Second Dummy Monitor", &one));
+    XCTAssertFalse(one.isBuiltIn);
+
+    KSCrashStitchableMonitor all[4];
+    XCTAssertEqual(kscmr_copyStitchableMonitors(&list, all, 4), 2u);
+    for (size_t i = 0; i < 2; i++) {
+        bool isDummy = strncmp(all[i].monitorId, "Dummy Monitor", sizeof(all[i].monitorId)) == 0;
+        XCTAssertEqual(all[i].isBuiltIn, isDummy, @"%s", all[i].monitorId);
+    }
+}
+
+- (void)testAMonitorThatDoesNotStitchIsNotCopied
+{
+    KSCrashMonitorAPIList list;
+    memset(&list, 0, sizeof(list));
+    XCTAssertTrue(kscmr_addPluginMonitor(&list, &g_dummyMonitor));
+
+    KSCrashStitchableMonitor one;
+    XCTAssertFalse(kscmr_copyStitchableMonitor(&list, "Dummy Monitor", &one));
+    XCTAssertFalse(kscmr_copyStitchableMonitor(&list, "Nobody", &one));
+}
+
 #pragma mark - Monitor Activation Tests
 
 - (void)testAddingAndActivatingMonitors

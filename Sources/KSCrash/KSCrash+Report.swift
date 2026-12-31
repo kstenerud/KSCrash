@@ -103,7 +103,7 @@ private final class ReportCompletion {
     func completed(_ built: Data) throws -> Data {
         var report: Report
         do {
-            report = try JSONDecoder().decode(Report.self, from: built)
+            report = try JSONDecoder.forReports().decode(Report.self, from: built)
         } catch {
             os_log(.error, "The report built for %{public}@ does not decode: %{public}@", writer.rawValue, "\(error)")
             throw ReportError.notCaptured
@@ -118,10 +118,10 @@ private final class ReportCompletion {
             throw ReportError.identityChanged
         }
         do {
-            // A plain encoder: the model's types carry their own wire formats (its dates and
-            // metadata encode themselves), so no strategy is set. Sorted keys make the same
-            // report the same bytes.
-            let encoder = JSONEncoder()
+            // The library's report encoder, so a Date a type leaves to its coder is written as
+            // every other reader of a report reads it. Sorted keys make the same report the same
+            // bytes.
+            let encoder = JSONEncoder.forReports()
             encoder.outputFormatting = [.sortedKeys]
             return try encoder.encode(report)
         } catch {

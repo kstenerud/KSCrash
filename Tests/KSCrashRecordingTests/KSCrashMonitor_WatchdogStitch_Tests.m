@@ -46,13 +46,15 @@ static NSString *createTempDir(void)
     return dir;
 }
 
-static NSString *writeSidecar(NSString *dir, KSHangSidecar sc)
+static NSString *writeSidecar(NSString *dir, KSCrash_HangData sc)
 {
     NSString *path = [dir stringByAppendingPathComponent:@"test.ksscr"];
     int fd = open(path.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     NSCAssert(fd >= 0, @"Failed to open sidecar for writing: %s", path.UTF8String);
-    ssize_t written = write(fd, &sc, sizeof(sc));
-    NSCAssert(written == (ssize_t)sizeof(sc), @"Short write to sidecar");
+    // A file is as long as its version's struct: the reader tells versions apart by size.
+    size_t length = sc.header.version == 1 ? KSCrash_Hang_V1Size : sizeof(sc);
+    ssize_t written = write(fd, &sc, length);
+    NSCAssert(written == (ssize_t)length, @"Short write to sidecar");
     close(fd);
     return path;
 }
@@ -100,8 +102,7 @@ static NSString *const kTestRunID = @"5b1f0c3e-2d4a-4e6b-9c8d-7a6f5e4d3c2b";
 static void writeLifecycle(bool cleanExit, bool monitorHandlerRan)
 {
     KSCrash_LifecycleData lifecycle = {
-        .magic = KSLIFECYCLE_MAGIC,
-        .version = KSCrash_Lifecycle_CurrentVersion,
+        .header = { .magic = KSLIFECYCLE_MAGIC, .version = KSCrash_Lifecycle_CurrentVersion },
         .cleanExit = cleanExit,
         .monitorHandlerRan = monitorHandlerRan,
         .hangActive = true,
@@ -155,20 +156,21 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
 - (void)testNullReportReturnsNull
 {
-    XCTAssertTrue(kscm_watchdog_createStitchedReport(NULL, "/tmp/fake", KSCrashSidecarScopeRun, NULL) == NULL);
+    XCTAssertTrue(kscm_watchdog_createEditedReport(NULL, "/tmp/fake", KSCrashSidecarScopeRun, NULL) == NULL);
 }
 
 - (void)testNullSidecarPathReturnsNull
 {
     XCTAssertTrue(
-        kscm_watchdog_createStitchedReport((__bridge CFDictionaryRef) @{}, NULL, KSCrashSidecarScopeRun, NULL) == NULL);
+        kscm_watchdog_createEditedReport((__bridge CFDictionaryRef) @{}, NULL, KSCrashSidecarScopeRun, NULL) == NULL);
 }
 
 - (void)testMissingSidecarFileDeliversTheReportUnchanged
 {
     NSString *missingPath = [self.tempDir stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
-    NSDictionary *report = @{ @"report" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    // A hang report, which a sidecar that read would change.
+    NSDictionary *report = makeMinimalHangReport(500, TASK_FOREGROUND_APPLICATION);
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, missingPath.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -181,9 +183,8 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
 - (void)testBadMagicDeliversTheReportUnchanged
 {
-    KSHangSidecar sc = {
-        .magic = (int32_t)0xDEADBEEF,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = (int32_t)0xDEADBEEF, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 1000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -192,16 +193,15 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
     NSDictionary *report = makeMinimalHangReport(500, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
 
 - (void)testVersionZeroDeliversTheReportUnchanged
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = 0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = 0 },
         .endTimestamp = 1000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -210,16 +210,15 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
     NSDictionary *report = makeMinimalHangReport(500, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
 
 - (void)testFutureVersionDeliversTheReportUnchanged
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_CURRENT_VERSION + 1,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion + 1 },
         .endTimestamp = 1000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -228,7 +227,7 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
     NSDictionary *report = makeMinimalHangReport(500, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -237,9 +236,8 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
 - (void)testReportWithoutHangCreatesHangFromSidecar
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 1000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -248,7 +246,7 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
     NSDictionary *report = @{ @"crash" : @ { @"error" : @ { @"type" : @"signal" } } };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
     // Hang section is created from the sidecar even when not in the original report
@@ -260,9 +258,8 @@ static NSDictionary *inTestRun(NSDictionary *report)
 - (void)testFatalHangUpdatesEndTimestamp
 {
     uint64_t endTs = 999000000;
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = endTs,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -271,7 +268,7 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
     NSDictionary *report = makeMinimalHangReport(100000000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -281,9 +278,8 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
 - (void)testFatalHangKeepsSignalAndMach
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 2000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -292,7 +288,7 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -305,9 +301,8 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
 - (void)testFatalHangSetsIsFatalAndIsCleanExit
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 2000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -316,7 +311,7 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -327,9 +322,8 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
 - (void)testFatalHangSaysItDidNotRecover
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 2000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -338,7 +332,7 @@ static NSDictionary *inTestRun(NSDictionary *report)
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -353,9 +347,8 @@ static NSDictionary *stitchHangInRunThatEnded(NSString *dir, bool cleanExit, boo
 {
     writeLifecycle(cleanExit, monitorHandlerRan);
 
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_CURRENT_VERSION,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 2000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -363,7 +356,7 @@ static NSDictionary *stitchHangInRunThatEnded(NSString *dir, bool cleanExit, boo
     NSString *path = writeSidecar(dir, sc);
 
     NSDictionary *report = inTestRun(makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION));
-    return (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    return (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
 }
 
@@ -408,9 +401,8 @@ static void assertHangStillInProgress(NSDictionary *result)
 {
     // The crash that ended the run is still the crash, with the hang as context.
     writeLifecycle(false, true);
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_CURRENT_VERSION,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 2000,
         .recovered = false,
     };
@@ -420,7 +412,7 @@ static void assertHangStillInProgress(NSDictionary *result)
         @"crash" : @ { @"error" : @ { @"type" : @"nsexception", @"is_fatal" : @YES, @"is_clean_exit" : @NO } },
     };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     NSDictionary *error = result[@"crash"][@"error"];
     XCTAssertEqualObjects(error[@"type"], @"nsexception");
@@ -440,8 +432,8 @@ static NSDictionary *finalPassOfUnstitchedHangReport(bool cleanExit, bool monito
     [error removeObjectForKey:@"hang"];
     crash[@"error"] = error;
     report[@"crash"] = crash;
-    return (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport((__bridge CFDictionaryRef)report, NULL,
-                                                                                KSCrashSidecarScopeFinal, NULL);
+    return (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport((__bridge CFDictionaryRef)report, NULL,
+                                                                              KSCrashSidecarScopeFinal, NULL);
 }
 
 - (void)testAWatchdogReportWithNoSidecarIsAHangWhenACrashEndedTheRun
@@ -477,7 +469,7 @@ static NSDictionary *finalPassOfUnstitchedHangReport(bool cleanExit, bool monito
         @"crash" :
             @ { @"error" : @ { @"type" : @"hang", @"is_fatal" : @NO, @"hang" : @ { @"hang_recovered" : @YES } } },
     };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, NULL, KSCrashSidecarScopeFinal, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -503,9 +495,8 @@ extern void kscrash_testcode_setRunID(const char *runID);
 
 static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duringStartup)
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = version,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = version },
         .endTimestamp = 2000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = true,
@@ -513,27 +504,27 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
     };
     NSString *path = writeSidecar(dir, sc);
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     return result[@"crash"][@"error"][@"hang"];
 }
 
 - (void)testStartupHangSaysSo
 {
-    NSDictionary *hang = stitchStartupHang(self.tempDir, KSHANG_SIDECAR_VERSION_2_0, true);
+    NSDictionary *hang = stitchStartupHang(self.tempDir, 2, true);
     XCTAssertEqualObjects(hang[@"during_startup"], @YES);
 }
 
 - (void)testHangAfterStartupSaysItIsNotAStartupHang
 {
-    NSDictionary *hang = stitchStartupHang(self.tempDir, KSHANG_SIDECAR_VERSION_2_0, false);
+    NSDictionary *hang = stitchStartupHang(self.tempDir, 2, false);
     XCTAssertEqualObjects(hang[@"during_startup"], @NO);
 }
 
 - (void)testVersion1SidecarLeavesStartupHangAbsent
 {
     // The byte is padding in a 1.0 sidecar, whatever it holds.
-    NSDictionary *hang = stitchStartupHang(self.tempDir, KSHANG_SIDECAR_VERSION_1_0, true);
+    NSDictionary *hang = stitchStartupHang(self.tempDir, 1, true);
     XCTAssertNotNil(hang);
     XCTAssertNil(hang[@"during_startup"]);
 }
@@ -542,9 +533,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testRecoveredHangSetsRecoveredFlag
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 5000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = true,
@@ -553,7 +543,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -563,9 +553,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testRecoveredHangIsNonFatal
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 5000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = true,
@@ -574,7 +563,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -585,9 +574,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testRecoveredHangChangesTypeToHang
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 5000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = true,
@@ -596,7 +584,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -606,9 +594,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testRecoveredHangRemovesSignalMachAndExitReason
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 5000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = true,
@@ -617,7 +604,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -630,9 +617,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 - (void)testRecoveredHangUpdatesEndTimestamp
 {
     uint64_t endTs = 7777777;
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = endTs,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = true,
@@ -641,7 +627,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -652,9 +638,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 - (void)testRecoveredHangPreservesStartFields
 {
     uint64_t startNanos = 42000000;
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .startTimestamp = startNanos,
         .startRole = TASK_FOREGROUND_APPLICATION,
         .endTimestamp = 99000000,
@@ -665,7 +650,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(startNanos, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -686,18 +671,20 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
 
 #pragma mark - Malformed Reports
 
-- (void)testMissingCrashKeyReturnsNull
+// A report with no crash.error has nowhere to take the hang, and no later read
+// adds one, so it delivers as it is rather than asking to be stitched again.
+
+- (void)testMissingCrashKeyDeliversTheReportUnchanged
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 1000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -706,16 +693,15 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = @{ @"other" : @"value" };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
-    XCTAssertTrue(result == nil);
+    XCTAssertEqualObjects(result, report);
 }
 
-- (void)testCrashIsNSNullReturnsNull
+- (void)testCrashIsNSNullDeliversTheReportUnchanged
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 1000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -724,16 +710,15 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = @{ @"crash" : [NSNull null] };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
-    XCTAssertTrue(result == nil);
+    XCTAssertEqualObjects(result, report);
 }
 
-- (void)testErrorIsNSNullReturnsNull
+- (void)testErrorIsNSNullDeliversTheReportUnchanged
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 1000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -742,16 +727,15 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = @{ @"crash" : @ { @"error" : [NSNull null] } };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
-    XCTAssertTrue(result == nil);
+    XCTAssertEqualObjects(result, report);
 }
 
 - (void)testHangIsNSNullCreatesHangFromSidecar
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 1000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -760,7 +744,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = @{ @"crash" : @ { @"error" : @ { @"type" : @"signal", @"hang" : [NSNull null] } } };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
     XCTAssertNotNil(result[@"crash"][@"error"][@"hang"]);
@@ -770,9 +754,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testStitchUpdatesHangEndRole
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 5000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = false,
@@ -781,7 +764,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -793,9 +776,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testStitchWritesTransitionStatesFromSidecar
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .startTimestamp = 1000,
         .startRole = TASK_FOREGROUND_APPLICATION,
         .startTransitionState = KSCrashAppTransitionStateLaunching,
@@ -808,7 +790,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
 
@@ -819,9 +801,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testFatalHangIncludesTransitionStates
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .startTimestamp = 1000,
         .startRole = TASK_FOREGROUND_APPLICATION,
         .startTransitionState = KSCrashAppTransitionStateActive,
@@ -834,7 +815,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
 
@@ -847,9 +828,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testReportScopeIsNoOp
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .endTimestamp = 5000,
         .endRole = TASK_DEFAULT_APPLICATION,
         .recovered = true,
@@ -858,7 +838,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
     NSDictionary *report = makeMinimalHangReport(1000, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeReport, NULL);
     XCTAssertNotNil(result);
 
@@ -872,9 +852,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testNonWatchdogReportKeepsOriginalFatality
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .startTimestamp = 1000,
         .startRole = TASK_FOREGROUND_APPLICATION,
         .endTimestamp = 5000,
@@ -893,7 +872,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
         },
     };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
 
@@ -906,9 +885,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testNonWatchdogRecoveredHangKeepsOriginalFields
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .startTimestamp = 1000,
         .startRole = TASK_FOREGROUND_APPLICATION,
         .endTimestamp = 5000,
@@ -930,7 +908,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
         },
     };
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
 
@@ -947,9 +925,8 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
 
 - (void)testStartValuesOverwriteJsonValues
 {
-    KSHangSidecar sc = {
-        .magic = KSHANG_SIDECAR_MAGIC,
-        .version = KSHANG_SIDECAR_VERSION_1_0,
+    KSCrash_HangData sc = {
+        .header = { .magic = KSHANG_MAGIC, .version = KSCrash_Hang_CurrentVersion },
         .startTimestamp = 9999,
         .startRole = TASK_DEFAULT_APPLICATION,
         .startTransitionState = KSCrashAppTransitionStateBackground,
@@ -963,7 +940,7 @@ static NSDictionary *stitchStartupHang(NSString *dir, uint8_t version, bool duri
     // JSON has different start values than the sidecar
     NSDictionary *report = makeMinimalHangReport(1111, TASK_FOREGROUND_APPLICATION);
 
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_watchdog_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertNotNil(result);
 

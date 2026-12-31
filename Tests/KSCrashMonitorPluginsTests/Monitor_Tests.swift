@@ -25,6 +25,8 @@
 //
 
 import KSCrashRecordingCore
+import KSCrashReportModel
+import KSCrashSwiftCore
 import KSCrashTestTools
 import XCTest
 
@@ -38,28 +40,41 @@ final class Monitor_Tests: XCTestCase {
     final class TestMonitor: CrashMonitor {
         typealias EventPayload = String
         static let id = "TestMonitor"
-        static let stitchPriority = 7
 
         let host: MonitorHost<String>
-        /// true for each install, false for each uninstall, in order.
-        var changes: [Bool] = []
-        /// What the system said while each change was being delivered.
-        var systemStateDuringChanges: [Bool] = []
-        var allInstalledCount = 0
-        var runContextReadyCount = 0
+
+        struct State {
+            /// true for each install, false for each uninstall, in order.
+            var changes: [Bool] = []
+            /// What the system said while each change was being delivered.
+            var systemStateDuringChanges: [Bool] = []
+            var allInstalledCount = 0
+            var runContextReadyCount = 0
+        }
+        let state = UnfairLock(State())
+        var changes: [Bool] { state.withLock { $0.changes } }
+        var systemStateDuringChanges: [Bool] { state.withLock { $0.systemStateDuringChanges } }
+        var allInstalledCount: Int { state.withLock { $0.allInstalledCount } }
+        var runContextReadyCount: Int { state.withLock { $0.runContextReadyCount } }
 
         init(host: MonitorHost<String>, configuration: Void) { self.host = host }
         func install() -> Bool {
-            changes.append(true)
-            systemStateDuringChanges.append(kscm_isMonitorRunning(Self.id))
+            let running = kscm_isMonitorRunning(Self.id)
+            state.withLock {
+                $0.changes.append(true)
+                $0.systemStateDuringChanges.append(running)
+            }
             return true
         }
         func uninstall() {
-            changes.append(false)
-            systemStateDuringChanges.append(kscm_isMonitorRunning(Self.id))
+            let running = kscm_isMonitorRunning(Self.id)
+            state.withLock {
+                $0.changes.append(false)
+                $0.systemStateDuringChanges.append(running)
+            }
         }
-        func allMonitorsDidInstall() { allInstalledCount += 1 }
-        func runContextDidBecomeReady() { runContextReadyCount += 1 }
+        func allMonitorsDidInstall() { state.withLock { $0.allInstalledCount += 1 } }
+        func runContextDidBecomeReady() { state.withLock { $0.runContextReadyCount += 1 } }
     }
 
     private func install(_ core: MonitorCore) {
@@ -71,21 +86,7 @@ final class Monitor_Tests: XCTestCase {
         let monitor = Monitor(TestMonitor.self)
         let api = monitor.api.pointee
         XCTAssertEqual(api.monitorId.map { String(cString: $0) }, "TestMonitor")
-        XCTAssertEqual(api.priority, 7)
         XCTAssertEqual(api.flags, .plugin)
-    }
-
-    final class OutOfRangePriorityMonitor: CrashMonitor {
-        static let id = "OutOfRangePriorityMonitor"
-        static let stitchPriority = Int.max
-        init(host: MonitorHost<Void>, configuration: Void) {}
-    }
-
-    func testStitchPriorityIsClampedToTheTable() {
-        // A conformer's Int is wider than the C table's int; constructing the plugin must not
-        // trap on a value past it.
-        let monitor = Monitor(OutOfRangePriorityMonitor.self)
-        XCTAssertEqual(monitor.api.pointee.priority, Int32.max)
     }
 
     func testMonitorExistsBeforeInstall() {
@@ -256,60 +257,139 @@ final class Monitor_Tests: XCTestCase {
         }
     }
 
+    /// How a test stitcher's next call ends.
+    enum Outcome {
+        case succeed
+        case tryAgain
+        case fail
+    }
+
+    struct OtherError: Error {}
+
+    static func name(of scope: SidecarScope) -> String {
+        switch scope {
+        case .report: return "report"
+        case .run: return "run"
+        case .final: return "final"
+        }
+    }
+
     final class StitchMonitor: ReportStitching {
         static let id = "StitchMonitor"
         let host: MonitorHost<Void>
-        var shouldThrow = false
+        let outcome = UnfairLock(Outcome.succeed)
         init(host: MonitorHost<Void>, configuration: Void) { self.host = host }
 
-        struct StitchError: Error {}
-        func stitchedReport(
-            _ report: [String: Any], sidecarURL: URL?, scope: SidecarScope
-        ) throws -> [String: Any] {
-            if shouldThrow { throw StitchError() }
-            var stitched = report
-            stitched["sidecar"] = sidecarURL?.lastPathComponent ?? "none"
-            switch scope {
-            case .report: stitched["scope"] = "report"
-            case .run: stitched["scope"] = "run"
-            case .final: stitched["scope"] = "final"
+        func stitchData(_ context: StitchContext) throws -> Metadata? {
+            switch outcome.withLock({ $0 }) {
+            case .tryAgain: throw StitchError.tryAgain
+            case .fail: throw OtherError()
+            case .succeed: break
             }
-            return stitched
+            var data = Metadata()
+            data["sidecar"] = context.sidecarURL?.lastPathComponent ?? "none"
+            data["scope"] = Monitor_Tests.name(of: context.scope)
+            data["run"] = context.runID?.description
+            data["integral"] = 2.0
+            return data
         }
     }
 
-    func testFinalScopeStitchHasNoSidecarURL() throws {
+    final class EditMonitor: ReportEditing {
+        static let id = "EditMonitor"
+        let host: MonitorHost<Void>
+        let outcome = UnfairLock(Outcome.succeed)
+        init(host: MonitorHost<Void>, configuration: Void) { self.host = host }
+
+        func editReport(_ report: inout ReportPatch, _ context: StitchContext) throws {
+            try report.set(Monitor_Tests.name(of: context.scope), at: .init("scope"))
+            switch outcome.withLock({ $0 }) {
+            case .tryAgain: throw StitchError.tryAgain
+            case .fail: throw OtherError()
+            case .succeed: break
+            }
+        }
+    }
+
+    /// Calls the stitchData slot the way the store does, and decodes what it handed back.
+    private func stitchData(
+        _ api: KSCrashMonitorAPI, _ report: [String: Any], path: String?, scope: SidecarScope
+    ) throws -> (done: Bool, data: [String: Any]?, text: String?) {
+        var payload = KSCrashStitchPayload()
+        let done: Bool
+        if let path {
+            done = path.withCString { api.stitchData(report as CFDictionary, $0, scope, &payload, api.context) }
+        } else {
+            done = api.stitchData(report as CFDictionary, nil, scope, &payload, api.context)
+        }
+        defer { free(payload.json) }
+        guard let json = payload.json else { return (done, nil, nil) }
+        let data = Data(bytes: json, count: payload.length)
+        return (
+            done, try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]),
+            String(data: data, encoding: .utf8)
+        )
+    }
+
+    func testStitchDataHandsBackTheMonitorsDataAsJSON() throws {
         let monitor = Monitor(StitchMonitor.self)
         let api = monitor.api.pointee
         install(monitor)
 
-        let input = ["a": 1] as CFDictionary
-        let stitched = api.createStitchedReport(input, nil, SidecarScope.final, api.context)
-        let result = try XCTUnwrap(stitched?.takeRetainedValue() as? [String: Any])
-        XCTAssertEqual(result["sidecar"] as? String, "none", "the final pass has no sidecar file")
-        XCTAssertEqual(result["scope"] as? String, "final")
+        let runID = "4c1b2f3e-0000-4000-8000-000000000001"
+        let result = try stitchData(api, ["report": ["run_id": runID]], path: "/x/run.ksscr", scope: .run)
+        XCTAssertTrue(result.done)
+        let data = try XCTUnwrap(result.data)
+        XCTAssertEqual(data["sidecar"] as? String, "run.ksscr")
+        XCTAssertEqual(data["scope"] as? String, "run")
+        XCTAssertEqual(data["run"] as? String, runID, "the context carries the report's run id")
+        let text = try XCTUnwrap(result.text)
+        XCTAssertTrue(text.contains("\"integral\":2"), text)
+        XCTAssertFalse(text.contains("2.0"), "JSON makes no difference between 2.0 and 2: \(text)")
+
+        let final = try stitchData(api, [:], path: nil, scope: .final)
+        XCTAssertEqual(final.data?["sidecar"] as? String, "none", "the final pass has no sidecar file")
     }
 
-    func testStitchModifiesTheReportAndThrowingAbortsIt() throws {
+    func testOnlyTryAgainMakesStitchDataAskForAnotherTry() throws {
         let monitor = Monitor(StitchMonitor.self)
         let api = monitor.api.pointee
         install(monitor)
 
-        let input = ["a": 1] as CFDictionary
-        let stitched = "run.ksscr".withCString { path in
-            api.createStitchedReport(input, path, SidecarScope.run, api.context)
-        }
-        let dict = try XCTUnwrap(stitched?.takeRetainedValue() as? [String: Any])
-        XCTAssertEqual(dict["a"] as? Int, 1)
-        XCTAssertEqual(dict["sidecar"] as? String, "run.ksscr")
-        XCTAssertEqual(dict["scope"] as? String, "run")
+        monitor.monitor.outcome.withLock { $0 = .fail }
+        let failed = try stitchData(api, [:], path: "/x/run.ksscr", scope: .run)
+        XCTAssertTrue(failed.done, "any other throw is nothing to add")
+        XCTAssertNil(failed.data)
 
-        // A throwing stitch returns NULL: the store keeps the original (or aborts finalization).
-        monitor.monitor.shouldThrow = true
-        let failed = "run.ksscr".withCString { path in
-            api.createStitchedReport(input, path, SidecarScope.report, api.context)
-        }
-        XCTAssertNil(failed)
+        monitor.monitor.outcome.withLock { $0 = .tryAgain }
+        let retried = try stitchData(api, [:], path: "/x/run.ksscr", scope: .run)
+        XCTAssertFalse(retried.done)
+        XCTAssertNil(retried.data)
+    }
+
+    func testEditReportEditsThroughAPatch() throws {
+        let monitor = Monitor(EditMonitor.self)
+        let api = monitor.api.pointee
+        install(monitor)
+
+        let edited = api.createEditedReport(["a": 1] as CFDictionary, nil, SidecarScope.final, api.context)
+        let report = try XCTUnwrap(edited?.takeRetainedValue() as? [String: Any])
+        XCTAssertEqual(report["a"] as? Int, 1)
+        XCTAssertEqual(report["scope"] as? String, "final")
+    }
+
+    func testAThrowingEditIsDiscardedAndOnlyTryAgainAsksForAnotherTry() throws {
+        let monitor = Monitor(EditMonitor.self)
+        let api = monitor.api.pointee
+        install(monitor)
+
+        monitor.monitor.outcome.withLock { $0 = .fail }
+        let failed = api.createEditedReport(["a": 1] as CFDictionary, nil, SidecarScope.run, api.context)
+        let report = try XCTUnwrap(failed?.takeRetainedValue() as? [String: Any])
+        XCTAssertEqual(report as NSDictionary, ["a": 1], "the edit made before the throw is gone")
+
+        monitor.monitor.outcome.withLock { $0 = .tryAgain }
+        XCTAssertNil(api.createEditedReport(["a": 1] as CFDictionary, nil, SidecarScope.run, api.context))
     }
 
     func testAMonitorCountsAsRunningOnlyBetweenItsInstallAndItsUninstall() {
@@ -387,7 +467,8 @@ final class Monitor_Tests: XCTestCase {
         let monitor = Monitor(TestMonitor.self)
         install(monitor)
         XCTAssertNil(monitor.api.pointee.writeInReportSection)
-        XCTAssertNil(monitor.api.pointee.createStitchedReport)
+        XCTAssertNil(monitor.api.pointee.stitchData)
+        XCTAssertNil(monitor.api.pointee.createEditedReport)
     }
 
     func testDeclaredCapabilitiesInstallTheirHooks() {
@@ -396,12 +477,18 @@ final class Monitor_Tests: XCTestCase {
         let writes = Monitor(SectionMonitor.self)
         XCTAssertNotNil(writes.api.pointee.writeInReportSection)
         XCTAssertNil(
-            writes.api.pointee.createStitchedReport, "writing a section says nothing about stitching")
+            writes.api.pointee.createEditedReport, "writing a section says nothing about stitching")
+        XCTAssertNil(writes.api.pointee.stitchData)
 
         let stitches = Monitor(StitchMonitor.self)
-        XCTAssertNotNil(stitches.api.pointee.createStitchedReport)
+        XCTAssertNotNil(stitches.api.pointee.stitchData)
+        XCTAssertNil(stitches.api.pointee.createEditedReport, "adding data says nothing about editing")
         XCTAssertNil(
             stitches.api.pointee.writeInReportSection, "stitching says nothing about writing a section")
+
+        let edits = Monitor(EditMonitor.self)
+        XCTAssertNotNil(edits.api.pointee.createEditedReport)
+        XCTAssertNil(edits.api.pointee.stitchData, "editing says nothing about adding data")
     }
 }
 

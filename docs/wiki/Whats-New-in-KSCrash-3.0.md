@@ -239,17 +239,12 @@ and wrapping it with `CMonitorPlugin(api:)`. The
 [migration guide](Migration-Guide-for-KSCrash-2.6-to-3.0) lists what changed in
 that table.
 
-### Adding to a report later: ReportStitching
+### Adding to a report later: ReportStitching and ReportEditing
 
-Writing a section happens while the report is being written. `ReportStitching`
-is the other opportunity, at **delivery** time, when a report is completed:
-when the store reads it to send it, typically on a later launch, or right away
-for a report that is finalized in its own run:
-
-```swift
-func stitchedReport(_ report: [String: Any], sidecarURL: URL?,
-                    scope: SidecarScope) throws -> [String: Any]
-```
+Writing a section happens while the report is being written. Stitching is the
+other opportunity, at **delivery** time, when a report is completed: when the
+store reads it to send it, typically on a later launch, or right away for a
+report that is finalized in its own run.
 
 This exists because of the hot-path rule. A monitor watching a running app
 should write as little as it can, as cheaply as it can, usually raw bytes into
@@ -259,33 +254,84 @@ at normal startup in a healthy process where allocation and Objective-C are
 fine. The watchdog does this: it cannot parse JSON while the main thread is
 hung, so it updates a small mmap'd struct and stitches it in later.
 
-You get called once per sidecar of yours, with `scope` saying which kind it was
-(`.run` for a per-run sidecar, `.report` for a per-report one), and then once
-more with `scope == .final` and no `sidecarURL`, after all sidecars have been
-stitched, so you can adjust the report using what is now in it.
+There are two ways in, one protocol each:
+
+```swift
+// ReportStitching: add your own data.
+func stitchData(_ context: StitchContext) throws -> Metadata?
+
+// ReportEditing: edit the whole report.
+func editReport(_ report: inout ReportPatch, _ context: StitchContext) throws
+```
+
+`stitchData` is for a monitor with only its own data to add, which is most of
+them. Return it, or nil for nothing to add, and the store places it under the
+report's `monitor_data.<your id>`. Its keys are set over what is already there,
+each call over the one before, and keys it leaves out stay as they were. A key
+it returns never removes anything: nulls are dropped.
+
+`editReport` is for a monitor that has to change the report outside its own
+section. `ReportPatch` reaches any part of the report through a
+`ReportPatch.Section<T>`, which names the keys that lead to it and the type
+that models it (`.appMemory`, `.crashError`, or a `Section<MetadataValue>` for
+any JSON value). `update` changes only what your edit changed, and keys the
+type does not model stay as they were; `set` replaces the section and `remove`
+clears it. An edit that changes the report's `id`, `run_id` or `monitor_id` is
+refused, since those say which report it is, which run it belongs to and who
+wrote it, and the report goes on as it came in. A throw from `editReport`
+discards the whole edit.
+
+A monitor may conform to both. Its data is placed before its edit runs, so the
+edit sees it.
+
+You get called once per sidecar of yours, with `context.scope` saying which
+kind it was (`.run` for a per-run sidecar, `.report` for a per-report one), and
+then once more with `.final` and no `sidecarURL`, after all sidecars have been
+stitched, so you can complete the report using what is now in it. `context`
+also carries the report's id and run id when it has them, and `report()`
+decodes the report as stitched so far.
+
+Every pass runs in one fixed order: KSCrash's own stitchers first, then every
+monitor's `stitchData` in monitor id order, then every monitor's `editReport`
+in monitor id order. There is no priority to set. Data a monitor returns lands
+only under its own id, so the order cannot change it. An edit sees KSCrash's
+stitches and every monitor's data from its pass, and of two edits to the same
+value, the one from the later id stands. A monitor that needs another monitor's
+data does that work in the final pass, when every sidecar's data is in the
+report.
 
 Take what you add only from the report and the sidecar. The report can be from
 an earlier run, so nothing in this process's memory describes it. The call
 never comes from inside a crash handler, and it must not call into the report
-store.
+store. It can come from whichever thread reads or finalizes, which is why
+`CrashMonitor` requires `Sendable`.
 
-Throwing means the stitch failed: during finalization the write-back is
-abandoned so the report is retried on the next read, and on a normal read the
-original is kept silently. So throw only for a failure a later try could get
-past. For a sidecar that is missing, or unreadable for good, return the report
-unchanged. Throwing on the final pass is the same as returning the report
-unchanged, since with no sidecar to reread a retry cannot go differently.
+A throw is nothing to add: the report goes on without what that call would have
+added, and KSCrash logs it with your monitor's id. Throw `StitchError.tryAgain`
+only for a failure a later try could get past, such as a sidecar that could not
+be opened, or one its writer may still be part way through. The report is then
+not completed this time. During finalization the write-back is abandoned. On a
+send the report is not handed out, and the send reports it kept with
+`ReportReadError.stitchFailed`; the last of
+`InstallConfiguration.maxStitchAttempts` sends (3 by default) hands it out
+without your data. The exception is a recovered hang's report, which is deleted
+when its finalization fails. So for a sidecar that is missing, or unreadable
+for good, add nothing (return nil, or leave the report as it is) rather than
+throw `tryAgain`: a retry holds back every report the sidecar belongs to (one
+report for a `.report` sidecar, every report from the run for a `.run` sidecar)
+for all of those sends. In the final pass `tryAgain` is nothing to add as well,
+since with no sidecar to reread a retry cannot go differently.
 
 A saved report is stitched by the monitors of the launch that sends it. A
 monitor left out of a later launch does not stitch the reports it saved
 earlier, and they go out without what it would have added.
 
-Like section writing, this is a conformance rather than a defaulted method, and
+Like section writing, both are conformances rather than defaulted methods, and
 that is deliberate. A default cannot tell a monitor that meant to implement the
 method and got the signature wrong from one that had nothing to say, and the
-first compiles clean and does nothing forever. A monitor that does not conform
-is left out of the stitch pass entirely rather than being called to return the
-report unchanged.
+first compiles clean and does nothing forever. A monitor that conforms to
+neither is left out of every stitch pass rather than being called to add
+nothing.
 
 ## Writing a report from your own code
 

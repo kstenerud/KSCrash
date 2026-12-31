@@ -38,6 +38,7 @@ final class InstallConfigurationTests: XCTestCase {
         XCTAssertTrue(config.plugins.isEmpty)
         XCTAssertEqual(config.maxReportCount, 50)
         XCTAssertEqual(config.maxRunSummaryCount, 50)
+        XCTAssertEqual(config.maxStitchAttempts, 3)
         XCTAssertFalse(config.searchesQueueNames)
         XCTAssertEqual(config.memoryIntrospection, .disabled)
         XCTAssertFalse(config.includesConsoleLog)
@@ -215,6 +216,12 @@ final class InstallConfigurationTests: XCTestCase {
         XCTAssertThrowsError(try config.validate())
         config.maxReportCount = 0
         config.maxRunSummaryCount = 0
+        config.maxStitchAttempts = 0
+        XCTAssertThrowsError(try config.validate(), "a report gets at least one try")
+        config.maxStitchAttempts = Int(Int32.max) + 1
+        XCTAssertThrowsError(try config.validate())
+        config.maxStitchAttempts = 1
+        XCTAssertNoThrow(try config.validate())
         config.memoryIntrospection = .enabled(excludingClasses: [""])
         XCTAssertThrowsError(try config.validate())
     }
@@ -236,6 +243,7 @@ final class InstallConfigurationTests: XCTestCase {
         let c = KSCrashCConfiguration_Default()
         XCTAssertEqual(bridged.maxReportCount, c.maxReportCount)
         XCTAssertEqual(bridged.maxRunSummaryCount, c.maxRunSummaryCount)
+        XCTAssertEqual(bridged.maxStitchAttempts, c.maxStitchAttempts)
         XCTAssertEqual(bridged.monitors, c.monitors)
         XCTAssertEqual(bridged.enableQueueNameSearch, c.enableQueueNameSearch)
         XCTAssertEqual(bridged.enableMemoryIntrospection, c.enableMemoryIntrospection)

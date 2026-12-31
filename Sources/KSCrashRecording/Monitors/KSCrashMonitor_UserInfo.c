@@ -51,9 +51,8 @@ KSCrashMonitorAPI *kscm_userinfo_getAPI(void)
 {
     static KSCrashMonitorAPI api = {
         .monitorId = KSUSERINFO_MONITOR_ID,
-        .priority = KSCrashStitchPriorityUserInfo,
         .init = monitorInit,
-        .createStitchedReport = kscm_userinfo_createStitchedReport,
+        .createEditedReport = kscm_userinfo_createEditedReport,
     };
     return &api;
 }

@@ -90,6 +90,16 @@ made, it is recorded here.
 - **A hang's report goes before its sidecar.** A process ending between the two
   leaves a sidecar no report points at, which the next send reclaims, rather
   than a report with no sidecar to say its hang recovered.
+- **A recovered hang's report whose finalization fails is deleted.** The report
+  is written as the kill the OS makes of a hang (a faked `SIGKILL`), so a run
+  that ends during the hang reports it right, and only the recovered rewrite
+  at finalization removes that. Kept as it is, it would report a kill that did
+  not happen. Not taken: keeping the report and the run's hang sidecar for the
+  next launch to stitch, since that sidecar would put a stale hang into every
+  other report from the run until its next hang. The cost is that one report
+  when a read or write fails at that moment, and every recovered hang's report
+  of a run whose plugin stitch fails on every read, which is that plugin's bug
+  to fix.
 - **A hang follows the settings it started with.** The hang-reporting setting is
   read when the hang starts. Uninstalling the watchdog during a hang lets that
   hang finish as though it were still installed, and the monitor stops once it

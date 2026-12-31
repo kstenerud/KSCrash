@@ -668,6 +668,7 @@ static void handleConfiguration(KSCrashCConfiguration *configuration)
     g_reportStoreConfig = KSCrashReportStoreCConfiguration_Default();
     g_reportStoreConfig.maxReportCount = configuration->maxReportCount;
     g_reportStoreConfig.maxRunSummaryCount = configuration->maxRunSummaryCount;
+    g_reportStoreConfig.maxStitchAttempts = configuration->maxStitchAttempts;
 
     kstc_setSearchQueueNames(configuration->enableQueueNameSearch);
     kscrashreport_setIntrospectMemory(configuration->enableMemoryIntrospection);

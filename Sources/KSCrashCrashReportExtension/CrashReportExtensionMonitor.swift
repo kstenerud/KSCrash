@@ -39,7 +39,7 @@ import KSCrashReportModel
 /// [CrashReportExtensionMonitor.plugin()]`); there it detects nothing and only stitches,
 /// replacing run-cached sidecar values with the corpse's at-death data and moving the snapshot
 /// out of the error section to the report root (`+Stitch`).
-public final class CrashReportExtensionMonitor: ReportSectionWriting, ReportStitching {
+public final class CrashReportExtensionMonitor: ReportSectionWriting, ReportEditing {
     public typealias EventPayload = CorpseSnapshot
 
     public static let id = "corpse"
@@ -47,10 +47,6 @@ public final class CrashReportExtensionMonitor: ReportSectionWriting, ReportStit
     /// Where the snapshot lands in a delivered report: at the root, since it describes the
     /// crashed process rather than the error. The final-pass stitch moves it there.
     static let rootKey = "corpse"
-
-    /// Above every sidecar layer (see KSCrashStitchPriority*): the corpse's at-death data
-    /// must replace whatever the run sidecars stitched in.
-    public static let stitchPriority = Int(KSCrashStitchPriorityCorpse)
 
     let host: MonitorHost<CorpseSnapshot>
 

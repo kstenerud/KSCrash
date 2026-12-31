@@ -275,22 +275,36 @@ bool kscmr_isMonitorRunning(KSCrashMonitorAPIList *monitorList, const char *moni
     return entry != NULL && isRunning(entry);
 }
 
+static bool copyStitchable(const KSCrashMonitorEntry *entry, KSCrashStitchableMonitor *out)
+{
+    if (entry == NULL || (entry->api.stitchData == NULL && entry->api.createEditedReport == NULL)) {
+        return false;
+    }
+    out->api = entry->api;
+    memcpy(out->monitorId, entry->monitorId, sizeof(out->monitorId));
+    // The id is the array just copied. The table's pointer would be into the registry, and the
+    // caller sorts and copies these, so a pointer to the array could not follow.
+    out->api.monitorId = NULL;
+    out->isBuiltIn = entry->kind == KSCrashMonitorKindBuiltIn;
+    return true;
+}
+
 size_t kscmr_copyStitchableMonitors(KSCrashMonitorAPIList *monitorList, KSCrashStitchableMonitor *buffer,
                                     size_t capacity)
 {
     size_t count = 0;
     for (size_t i = 0; i < KSCRASH_MONITOR_API_COUNT && count < capacity; i++) {
-        KSCrashMonitorEntry *entry = liveEntry(monitorList, i);
-        if (entry != NULL && entry->api.createStitchedReport != NULL) {
-            buffer[count].api = entry->api;
-            memcpy(buffer[count].monitorId, entry->monitorId, sizeof(buffer[count].monitorId));
-            // The id is the array just copied. The table's pointer would be into the registry,
-            // and the caller sorts and copies these, so a pointer to the array could not follow.
-            buffer[count].api.monitorId = NULL;
+        if (copyStitchable(liveEntry(monitorList, i), &buffer[count])) {
             count++;
         }
     }
     return count;
+}
+
+bool kscmr_copyStitchableMonitor(KSCrashMonitorAPIList *monitorList, const char *monitorId,
+                                 KSCrashStitchableMonitor *out)
+{
+    return out != NULL && copyStitchable(entryForId(monitorList, monitorId), out);
 }
 
 #pragma mark - Installing

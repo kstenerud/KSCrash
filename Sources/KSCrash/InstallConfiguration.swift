@@ -132,6 +132,9 @@ public struct InstallConfiguration: Sendable {
     public var maxReportCount: Int
     /// Default 50.
     public var maxRunSummaryCount: Int
+    /// How many sends may try a report or run summary whose stitch fails; the last of them
+    /// sends it without the data that failed. Default 3.
+    public var maxStitchAttempts: Int
     /// Record each thread's dispatch queue name, sampled while the app runs. Default false.
     public var searchesQueueNames: Bool
     /// Default `.disabled`.
@@ -157,6 +160,7 @@ public struct InstallConfiguration: Sendable {
         monitors = Monitors(rawValue: defaults.monitors.rawValue)
         maxReportCount = Int(defaults.maxReportCount)
         maxRunSummaryCount = Int(defaults.maxRunSummaryCount)
+        maxStitchAttempts = Int(defaults.maxStitchAttempts)
         searchesQueueNames = defaults.enableQueueNameSearch
         memoryIntrospection = defaults.enableMemoryIntrospection ? .enabled(excludingClasses: []) : .disabled
         includesConsoleLog = defaults.addConsoleLogToReport
@@ -213,6 +217,9 @@ extension InstallConfiguration {
         }
         if !(0...Int(Int32.max)).contains(maxRunSummaryCount) {
             throw InstallError.invalidConfiguration("maxRunSummaryCount must be between 0 and \(Int32.max)")
+        }
+        if !(1...Int(Int32.max)).contains(maxStitchAttempts) {
+            throw InstallError.invalidConfiguration("maxStitchAttempts must be between 1 and \(Int32.max)")
         }
         if case .enabled(let classes) = memoryIntrospection, classes.contains(where: \.isEmpty) {
             throw InstallError.invalidConfiguration("memoryIntrospection excludes an empty class name")

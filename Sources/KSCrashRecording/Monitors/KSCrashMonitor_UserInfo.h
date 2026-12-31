@@ -48,10 +48,10 @@ extern "C" {
 KSCrashMonitorAPI *kscm_userinfo_getAPI(void);
 
 /** Stitch user info sidecar data into a report at delivery time.
- *  See KSCrashMonitorAPI.h createStitchedReport for the full contract.
+ *  See KSCrashMonitorAPI.h createEditedReport for the full contract.
  */
-CFDictionaryRef kscm_userinfo_createStitchedReport(CFDictionaryRef reportDict, const char *sidecarPath,
-                                                   KSCrashSidecarScope scope, void *context);
+CFDictionaryRef kscm_userinfo_createEditedReport(CFDictionaryRef reportDict, const char *sidecarPath,
+                                                 KSCrashSidecarScope scope, void *context);
 
 #ifdef __cplusplus
 }

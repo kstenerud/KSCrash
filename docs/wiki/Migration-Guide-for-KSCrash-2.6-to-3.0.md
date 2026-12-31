@@ -329,8 +329,9 @@ to it afterwards has no effect.
 | `addContextualInfoToEvent`                 | `willHandleEvent`                               |
 | `notifyPostMonitorsEnabled`                | `notifyAllMonitorsInstalled`                    |
 | `notifyPostSystemEnable`                   | `notifyRunContextReady`                         |
-| `init`, `writeInReportSection`, `createStitchedReport` | unchanged                           |
-| (none)                                     | `priority` field: the order monitors stitch in, higher applied last. 0 by default |
+| `init`, `writeInReportSection`             | unchanged                                       |
+| `createStitchedReport`                     | `createEditedReport`, same signature. Changed meanings below |
+| (none)                                     | `stitchData`: hand back your own data as one JSON object, placed under the report's `monitor_data.<monitorId>`. For a monitor that edits nothing else |
 | `kscm_addMonitor`, `kscm_removeMonitor`, `kscm_enableMonitors`, `kscm_disableAllMonitors` | not for callers any more. A monitor is given to the install (`plugins`) and stays for the run |
 
 What a monitor can rely on changed with the names:
@@ -346,6 +347,27 @@ What a monitor can rely on changed with the names:
   monitor's event, so it must be async-signal-safe. The header says the same
   for each callback: why it is called, whether the call can come from inside a
   crash handler, and what the monitor is expected to do there.
+
+What a stitcher can rely on changed too:
+
+- After the run and report sidecars, every monitor that stitches is called
+  once more, with `KSCrashSidecarScopeFinal` and a `NULL` sidecar path, to
+  complete a report from the report itself. Check the scope before using the
+  path, and return the report retained for a scope you do not handle.
+- Every pass runs in one fixed order: KSCrash's own stitchers, then every
+  monitor's `stitchData` in monitor id order, then every monitor's
+  `createEditedReport` in monitor id order. There is no priority to set. A
+  monitor that needs another monitor's data does that work in the final pass,
+  when every sidecar's data is in the report.
+- `NULL` from `createEditedReport` (or `false` from `stitchData`) asks for
+  another try: the report is not handed out on that send, and the last of
+  `maxStitchAttempts` sends (3 by default, set on `InstallConfiguration` or
+  `KSCrashCConfiguration`) hands it out without your data. In 2.6 a read kept
+  the report as it was and handed it out. For a sidecar that is missing, or
+  unreadable for good, return the report unchanged (or `true` with no data)
+  instead. In the final pass `NULL` and `false` are nothing to add.
+- An edit that changes the report's `report.id`, `report.run_id` or
+  `report.monitor_id` is refused, and the report goes on as it came in.
 
 ## Removed API index
 

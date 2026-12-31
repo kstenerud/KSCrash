@@ -27,17 +27,19 @@
 import Foundation
 import KSCrashRecording
 import KSCrashRecordingCore
+import KSCrashReportModel
 
 /// A plugin monitor written in Swift. Conform, then register `MyMonitor.plugin(configuration)`
 /// (or `MyMonitor.plugin()` when `Configuration == Void`) in `config.plugins`; the system
 /// instantiates the monitor immediately, handing it its `MonitorHost` and its configuration.
 /// The notifications below `init(host:configuration:)` are optional and default to a no-op.
-/// Writing report data is not: conform to `ReportSectionWriting` or `ReportStitching` to take
-/// part in it.
+/// Writing report data is not: conform to `ReportSectionWriting`, `ReportStitching` or
+/// `ReportEditing` to take part in it.
 ///
 /// A monitor's Swift code never runs inside a crash handler; it takes part in a crash only through
-/// `unsafeCallbacks`.
-public protocol CrashMonitor: AnyObject {
+/// `unsafeCallbacks`. Its callbacks arrive on whatever thread the system is working on, so a
+/// monitor is used from more than one thread.
+public protocol CrashMonitor: AnyObject, Sendable {
     /// Typed per-event payload, carried from `host.handle(payload:)` to
     /// `ReportSectionWriting.writeReportSection(payload:)`. `Void` for monitors that don't
     /// write report sections.
@@ -52,10 +54,6 @@ public protocol CrashMonitor: AnyObject {
 
     /// Defaults to `.plugin`.
     static var flags: MonitorFlags { get }
-
-    /// Sidecar stitch ordering; higher wins on overlapping keys. Defaults to 0. Values outside
-    /// the `Int32` range are clamped.
-    static var stitchPriority: Int { get }
 
     /// Called when the monitor is created by `.plugin(...)`, before the install. Keep the host
     /// and the configuration, and start nothing: starting is `install()`. The host cannot
@@ -104,7 +102,6 @@ public protocol CrashMonitor: AnyObject {
 
 extension CrashMonitor {
     public static var flags: MonitorFlags { .plugin }
-    public static var stitchPriority: Int { 0 }
     public func install() -> Bool { true }
     public func uninstall() {}
     public func allMonitorsDidInstall() {}
@@ -152,27 +149,62 @@ public protocol ReportSectionWriting: CrashMonitor {
     func writeReportSection(payload: EventPayload, writer: ReportSectionWriter)
 }
 
-/// A monitor that modifies a report at delivery time.
+/// A monitor that adds its own data to a report at delivery time.
 ///
 /// Conforming is the declaration that this monitor stitches. A monitor that does not conform
 /// takes no part in stitching, including the final pass. See `ReportSectionWriting` for why
 /// this is a conformance and not a defaulted method.
 public protocol ReportStitching: CrashMonitor {
-    /// Called when a report is being completed for delivery, to let the monitor merge in data
-    /// it recorded outside the report.
+    /// Called when a report is being completed for delivery, to let the monitor add data it
+    /// recorded outside the report, as its own section of the report.
     ///
-    /// Take data only from `report` and the sidecar. The report can be from an earlier run, so
-    /// nothing in this process's memory describes it. Return the report, changed or not. Throw
-    /// only for a failure a later try could get past: the report is then not completed this
-    /// time. For a sidecar that is absent, or unreadable for good, return the report unchanged.
+    /// It is called once for each sidecar this monitor has for the report, and once more with
+    /// `context.scope` `.final` and no sidecar, for a monitor that completes a report from the
+    /// report itself.
+    ///
+    /// Return the data, or nil for nothing to add. Its keys are set over the report's
+    /// `monitor_data` section for this monitor's id, each call over the one before; keys it
+    /// leaves out stay as they were. Data the report cannot carry adds nothing.
+    ///
+    /// In each pass it runs after KSCrash's own stitchers and before any other monitor's edit, in
+    /// monitor id order. The data lands only under this monitor's id, so the order cannot change
+    /// it.
+    ///
+    /// Take data only from the report and the sidecar: the report can be from an earlier run,
+    /// so nothing in this process's memory describes it. A throw is nothing to add, except
+    /// `StitchError.tryAgain`, which asks for another try.
     ///
     /// It is never called from inside a crash handler, and it must not call into the report
     /// store.
+    func stitchData(_ context: StitchContext) throws -> Metadata?
+}
+
+/// A monitor that edits the whole report at delivery time. A monitor with only its own data to
+/// add conforms to `ReportStitching` instead.
+///
+/// Conforming is the declaration that this monitor edits reports. See `ReportSectionWriting` for
+/// why this is a conformance and not a defaulted method.
+public protocol ReportEditing: CrashMonitor {
+    /// Called when a report is being completed for delivery, to let the monitor edit it.
     ///
-    /// For `.final` there is no sidecar (`sidecarURL` is nil): one last pass, for a monitor
-    /// that completes a report from the report itself. Throwing there is the same as returning
-    /// `report` unchanged.
-    func stitchedReport(_ report: [String: Any], sidecarURL: URL?, scope: SidecarScope) throws -> [String: Any]
+    /// It is called once for each sidecar this monitor has for the report, and once more with
+    /// `context.scope` `.final` and no sidecar, for a monitor that completes a report from the
+    /// report itself.
+    ///
+    /// Take data only from the report and the sidecar: the report can be from an earlier run,
+    /// so nothing in this process's memory describes it. A throw discards the edit and is nothing
+    /// to add, except `StitchError.tryAgain`, which asks for another try. An edit that changes
+    /// the report's id, its run id or its monitor id is refused, and the report goes on as it
+    /// came in.
+    ///
+    /// In each pass it runs after KSCrash's own stitchers and every monitor's data, with the other
+    /// monitors' edits in monitor id order: of two edits to the same value, the later id's stands.
+    /// A monitor that needs another monitor's data does that work in the final pass, when every
+    /// sidecar's data is in the report.
+    ///
+    /// It is never called from inside a crash handler, and it must not call into the report
+    /// store.
+    func editReport(_ report: inout ReportPatch, _ context: StitchContext) throws
 }
 
 extension CrashMonitor {

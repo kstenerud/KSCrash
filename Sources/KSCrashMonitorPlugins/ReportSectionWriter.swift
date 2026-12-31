@@ -139,12 +139,13 @@ public struct ReportSectionWriter {
 
     // MARK: - Encodable
 
-    /// JSON-encodes `value` and adds it under `name` via the writer's JSON-element support.
+    /// JSON-encodes `value` and adds it under `name`. Dates are seconds since 1970, as metadata
+    /// and monitor sections hold them.
     ///
-    /// The writer re-parses the JSON with a fixed per-string buffer (5000 bytes), so no single
-    /// string inside `value` may exceed it; oversized elements are rejected by the writer.
+    /// No single string inside `value` may be longer than 8192 bytes; an element holding a
+    /// longer one is not written.
     public func encode(_ name: String, _ value: some Encodable) throws {
-        let data = try JSONEncoder().encode(value)
+        let data = try JSONEncoder.forReports().encode(value)
         guard let json = String(data: data, encoding: .utf8) else { return }
         name.withCString { cName in
             json.withCString { cJSON in

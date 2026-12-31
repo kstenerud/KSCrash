@@ -27,5 +27,8 @@
 /// A run artifact could not be read completely and must remain on disk for a retry.
 public enum RunSummaryReadError: Error, Equatable, Sendable {
     /// A run artifact could not be opened or read.
+    ///
+    /// A summary whose sessions or metadata cannot be read is kept this way for
+    /// at most `maxStitchAttempts` reads; the last one sends it without them.
     case stitchFailed
 }

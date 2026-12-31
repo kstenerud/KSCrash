@@ -770,7 +770,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
 {
     KSCrashMonitorAPI api = {};
     api.monitorId = "TestStitchMonitor";
-    api.createStitchedReport = testStitchReport;
+    api.createEditedReport = testStitchReport;
     return api;
 }
 
@@ -801,7 +801,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
 
     KSCrashMonitorAPI api = {};
     api.monitorId = "ThrowingTestMonitor";
-    api.createStitchedReport = throwingStitchReport;
+    api.createEditedReport = throwingStitchReport;
     monitortest_addPlugin(&api);
 
     NSString *reportID = [self writeReportWithRunId:[[NSUUID UUID] UUIDString]];
@@ -831,7 +831,7 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
 
     KSCrashMonitorAPI api = {};
     api.monitorId = "FinalPassMonitor";
-    api.createStitchedReport = finalPassStitchReport;
+    api.createEditedReport = finalPassStitchReport;
     monitortest_addPlugin(&api);
 
     // No sidecars anywhere: the final pass alone must reach the monitor.
@@ -938,47 +938,38 @@ static CFDictionaryRef throwingStitchReport(__unused CFDictionaryRef reportDict,
     }
 }
 
-- (void)testRunSidecarStitchAppliesInPriorityOrder
+- (void)testRunSidecarEditsApplyInMonitorIDOrderWhateverTheRegistrationOrder
 {
-    [self prepareStoreWithRunSidecars:@"testStitchPriorityOrder"];
+    [self prepareStoreWithRunSidecars:@"testStitchIDOrder"];
 
     KSCrashMonitorAPI apiA = {};
     apiA.monitorId = "OrderMonitorA";
-    apiA.createStitchedReport = orderedStitchReport;
+    apiA.createEditedReport = orderedStitchReport;
     KSCrashMonitorAPI apiB = {};
     apiB.monitorId = "OrderMonitorB";
-    apiB.createStitchedReport = orderedStitchReport;
+    apiB.createEditedReport = orderedStitchReport;
 
     NSString *runId = [[NSUUID UUID] UUIDString];
     [self writeRunSidecar:@"OrderMonitorA" runId:runId contents:@"from-A"];
     [self writeRunSidecar:@"OrderMonitorB" runId:runId contents:@"from-B"];
 
-    // Higher priority stitches last and wins the shared key: B wins here.
-    apiA.priority = 0;
-    apiB.priority = 10;
-    monitortest_addPlugin(&apiA);
-    monitortest_addPlugin(&apiB);
-    NSString *reportID = [self writeReportWithRunId:runId];
-    char *raw = kscrs_readReport(reportID.UTF8String, &_storeConfig, NULL);
-    NSData *data = [NSData dataWithBytesNoCopy:raw length:strlen(raw) freeWhenDone:YES];
-    NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
-    XCTAssertEqualObjects(decoded[@"ordered"], @"from-B");
-    monitortest_remove(apiA.monitorId);
-    monitortest_remove(apiB.monitorId);
-
-    // Flip the priorities: A now wins, proving the order follows priority, not registration or the
-    // directory listing.
-    apiA.priority = 10;
-    apiB.priority = 0;
-    monitortest_addPlugin(&apiA);
-    monitortest_addPlugin(&apiB);
-    NSString *reportID2 = [self writeReportWithRunId:runId];
-    char *raw2 = kscrs_readReport(reportID2.UTF8String, &_storeConfig, NULL);
-    NSData *data2 = [NSData dataWithBytesNoCopy:raw2 length:strlen(raw2) freeWhenDone:YES];
-    NSDictionary *decoded2 = [KSJSONCodec decode:data2 options:KSJSONDecodeOptionNone error:nil];
-    XCTAssertEqualObjects(decoded2[@"ordered"], @"from-A");
-    monitortest_remove(apiA.monitorId);
-    monitortest_remove(apiB.monitorId);
+    // B sorts last, so it edits last and its value stands, registered first or second.
+    for (int registerBFirst = 0; registerBFirst < 2; registerBFirst++) {
+        if (registerBFirst) {
+            monitortest_addPlugin(&apiB);
+            monitortest_addPlugin(&apiA);
+        } else {
+            monitortest_addPlugin(&apiA);
+            monitortest_addPlugin(&apiB);
+        }
+        NSString *reportID = [self writeReportWithRunId:runId];
+        char *raw = kscrs_readReport(reportID.UTF8String, &_storeConfig, NULL);
+        NSData *data = [NSData dataWithBytesNoCopy:raw length:strlen(raw) freeWhenDone:YES];
+        NSDictionary *decoded = [KSJSONCodec decode:data options:KSJSONDecodeOptionNone error:nil];
+        XCTAssertEqualObjects(decoded[@"ordered"], @"from-B");
+        monitortest_remove(apiA.monitorId);
+        monitortest_remove(apiB.monitorId);
+    }
 }
 
 - (void)testRunSidecarNotStitchedWhenNoMatchingSidecar

@@ -2,6 +2,7 @@
 paths:
   - "Sources/KSCrashRecording/Monitors/**"
   - "Sources/KSCrashRecordingCore/**/KSCrashMonitor*.{c,h}"
+  - "Sources/KSCrashRecordingCore/**/KS*Sidecar*"
   - "Sources/KSCrashBootMonitor/**"
   - "Sources/KSCrashDiskMonitor/**"
   - "Sources/KSCrashMonitorPlugins/**"
@@ -40,7 +41,7 @@ See `.claude/rules/swift-monitors.md` for the Swift monitor layer.
 | Termination | `"Termination"` | OS-level terminations that cannot be caught at runtime (OOM, thermal kill, CPU watchdog, reboot, upgrades) | — | — | Yes |
 | Lifecycle | `"Lifecycle"` | App state transitions, cleanExit flag | — | Run (`KSCrash_LifecycleData`) | Yes |
 | Zombie | `"Zombie"` | Messages sent to deallocated ObjC objects | — | — | No |
-| Watchdog | `"Watchdog"` | Main thread hangs (250ms threshold); also fatal when the OS kills the app during a hang | — | Run (`KSHangSidecar`) | No |
+| Watchdog | `"Watchdog"` | Main thread hangs (250ms threshold); also fatal when the OS kills the app during a hang | — | Run (`KSCrash_HangData`) | No |
 | UserInfo | `"UserInfo"` | User-supplied key-value info (survives crashes) | — | Run (`KSKeyValueStore`) | No |
 | Resource | `"Resource"` | Memory level/pressure/headroom, CPU, thermal, battery (fed by the UI monitor) snapshots; optionally emits non-fatal EXC_RESOURCE reports on CPU warning/critical transitions (`enableCPUExceptionReporting`) | — | Run (`KSCrash_ResourceData`) | No |
 
@@ -52,7 +53,7 @@ See `.claude/rules/swift-monitors.md` for the Swift monitor layer.
 | UIMonitor | `"UI"` | KSCrashUIMonitor | Battery level and state, followed while running, and protected-data availability at install (an app only), both fed into the Resource run sidecar through `KSCrashResource.h`; reads UIKit on the main thread, so an install off the main thread records them on the main queue's next turn. ResourceStitch delivers | No |
 | BootMonitor | `"BootTime"` | KSCrashBootMonitor | Boot time, recorded once into the System run sidecar (all-monitors-installed); SystemStitch delivers | No |
 | MetricKit | `"MetricKit"` | Monitors | Apple MetricKit diagnostics (async, hours/days post-crash). Built on the Swift monitor layer (`.claude/rules/swift-monitors.md`). | No |
-| Corpse | `"corpse"` | CrashReportExtension | Other processes' corpses, from an iOS 27 CrashReportExtension. In the extension, `KSCrash.shared.installForCorpseReporting(with:)` (module `KSCrashCrashReportExtension`) registers it and `KSCrash.shared.captureCrashReport(from:)` drives it. In the app that pulls the extension's reports (`SendConfiguration.reportSources`), register it via `config.plugins = [CrashReportExtensionMonitor.plugin()]`: it detects nothing there and stitches in the final pass (priority `KSCrashStitchPriorityCorpse`, above every sidecar layer), replacing run-cached values with the report's embedded at-death snapshot data and then moving that snapshot out of its private scratch section `crash.error.corpse` to the report root as `corpse` (the snapshot describes the whole dead process, and the section is not part of the public `monitor_data` namespace). Its reports are written with `error.type = "mach"` (context `errorTypeOverride`); the same final stitch retypes one that died of an uncaught language exception to what an in-process report of that crash carries, read from the `__crash_info` messages CoreFoundation and libc++abi leave on its images (`CorpseLanguageException.swift`): `nsexception` with its name, reason and `crash.last_exception_backtrace`, or `cpp_exception` with its type and `what()`. Only a corpse that died of SIGABRT is read (CoreFoundation writes its message before the app's own handler runs, so a handler that keeps the process alive leaves it behind), and wording it does not recognize leaves the report `mach`. Built on the Swift monitor layer (`.claude/rules/swift-monitors.md`). | No (never fires in extension mode) |
+| Corpse | `"corpse"` | CrashReportExtension | Other processes' corpses, from an iOS 27 CrashReportExtension. In the extension, `KSCrash.shared.installForCorpseReporting(with:)` (module `KSCrashCrashReportExtension`) registers it and `KSCrash.shared.captureCrashReport(from:)` drives it. In the app that pulls the extension's reports (`SendConfiguration.reportSources`), register it via `config.plugins = [CrashReportExtensionMonitor.plugin()]`: it detects nothing there and edits the report in the final pass, after every built-in stitcher, replacing run-cached values with the report's embedded at-death snapshot data and then moving that snapshot out of its private scratch section `crash.error.corpse` to the report root as `corpse` (the snapshot describes the whole dead process, and the section is not part of the public `monitor_data` namespace). Its reports are written with `error.type = "mach"` (context `errorTypeOverride`); the same final stitch retypes one that died of an uncaught language exception to what an in-process report of that crash carries, read from the `__crash_info` messages CoreFoundation and libc++abi leave on its images (`CorpseLanguageException.swift`): `nsexception` with its name, reason and `crash.last_exception_backtrace`, or `cpp_exception` with its type and `what()`. Only a corpse that died of SIGABRT is read (CoreFoundation writes its message before the app's own handler runs, so a handler that keeps the process alive leaves it behind), and wording it does not recognize leaves the report `mach`. Built on the Swift monitor layer (`.claude/rules/swift-monitors.md`). | No (never fires in extension mode) |
 
 **Not monitors**: the profiler (`KSCrashProfiler`) detects nothing and registers nothing. A profile is written with `KSCrash.shared.report(.profile, id: "profile", capturing: .snapshot(omitting: .binaryImages))`, which raises its event through the User monitor; the report carries `monitor_id` `"profile"` and `crash.error.type` `"profile"` (wire format; never rename). Any code can write a report the same way, see `.github/instructions/report-call.instructions.md`.
 
@@ -112,7 +113,9 @@ Monitors that write sidecar data each have a corresponding `*Stitch.m` file that
 | Resource | Run | `KSCrash_ResourceData` (mmap'd struct) | `KSCrashMonitor_ResourceStitch.m` |
 | System | Run | `KSCrash_SystemData` (mmap'd struct) | `KSCrashMonitor_SystemStitch.m` |
 | UserInfo | Run | `KSKeyValueStore` (key-value file) | `KSCrashMonitor_UserInfoStitch.m` |
-| Watchdog | Run | `KSHangSidecar` (mmap'd struct, 40 bytes) | `KSCrashMonitor_WatchdogStitch.m` |
+| Watchdog | Run | `KSCrash_HangData` (mmap'd struct, 48 bytes) | `KSCrashMonitor_WatchdogStitch.m` |
+
+The four mmap'd structs share one format and one reader, in `KSCrashRecordingCore`: `KSSidecarFormat.h` holds the packed `KSSidecarHeader` (magic, version) every struct begins with, `kssidecar_read`, and the layout asserts, and each struct has its own `KS<Name>Sidecar.{h,c}` with its magic, a size per version, and a typed `kssidecar_read<Name>`. A file's size decides which version it holds, and the declared version has to match. A missing, short, or mismatched file, or one that is not a regular file, is `Unrecoverable`; a file that exists but cannot be opened, or a read that fails, is `Failure`, which the store retries for at most `maxStitchAttempts` reads. `KSSidecarFormat.h` lists the steps for adding a sidecar or a version.
 
 ### Monitor Lifecycle Callbacks
 

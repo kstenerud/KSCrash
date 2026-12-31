@@ -36,6 +36,7 @@ extension InstallConfiguration {
         var config = KSCrashCConfiguration_Default()
         config.maxReportCount = Int32(maxReportCount)
         config.maxRunSummaryCount = Int32(maxRunSummaryCount)
+        config.maxStitchAttempts = Int32(maxStitchAttempts)
         config.monitors = monitors.cValue
         config.enableQueueNameSearch = searchesQueueNames
         switch memoryIntrospection {

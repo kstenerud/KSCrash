@@ -33,6 +33,8 @@
 #import "KSKeyValueStore.h"
 
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #pragma mark - Helpers
 
@@ -109,13 +111,13 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
 
 - (void)testNullReportReturnsNull
 {
-    XCTAssertTrue(kscm_userinfo_createStitchedReport(NULL, "/tmp/fake", KSCrashSidecarScopeRun, NULL) == NULL);
+    XCTAssertTrue(kscm_userinfo_createEditedReport(NULL, "/tmp/fake", KSCrashSidecarScopeRun, NULL) == NULL);
 }
 
 - (void)testNullSidecarPathReturnsNull
 {
     XCTAssertTrue(
-        kscm_userinfo_createStitchedReport((__bridge CFDictionaryRef) @{}, NULL, KSCrashSidecarScopeRun, NULL) == NULL);
+        kscm_userinfo_createEditedReport((__bridge CFDictionaryRef) @{}, NULL, KSCrashSidecarScopeRun, NULL) == NULL);
 }
 
 - (void)testMissingSidecarFileDeliversTheReportUnchanged
@@ -125,7 +127,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     // without it.
     NSString *missing = [self.tempDir stringByAppendingPathComponent:@"missing.ksscr"];
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, missing.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -143,7 +145,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     NSString *path = writeRawSidecar(self.tempDir, data);
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -152,7 +154,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
 {
     NSString *path = writeRawSidecar(self.tempDir, [NSData data]);
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result, report);
 }
@@ -166,7 +168,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     NSString *path = writeRawSidecar(self.tempDir, [NSData dataWithBytes:badHeader length:sizeof(badHeader)]);
 
     NSDictionary *report = makeReportWithUserSection(@{ @"cart" : @"crash-time" });
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertEqualObjects(result[KSCrashField_User][@"cart"], @"crash-time");
 }
@@ -180,7 +182,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -213,7 +215,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     XCTAssertTrue([[NSData dataWithBytes:&image length:sizeof(image)] writeToFile:path atomically:YES]);
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
     XCTAssertNil(result[KSCrashField_User][@"j"], @"a scalar in a JSON record is absence, not a value");
@@ -233,7 +235,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -256,7 +258,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -276,7 +278,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -314,7 +316,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -344,7 +346,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -374,7 +376,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -398,7 +400,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -421,7 +423,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -443,7 +445,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -462,7 +464,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     NSString *path = writeRawSidecar(self.tempDir, image);
 
     NSDictionary *report = makeReportWithUserSection(@{ @"cart" : @"stale", @"kept" : @"v" });
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -480,7 +482,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -496,7 +498,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -512,7 +514,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -530,7 +532,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -547,7 +549,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     // Sidecar has no live keys -> returns unchanged copy (NULL means failure)
     XCTAssertTrue(result != nil);
@@ -562,7 +564,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -578,7 +580,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeReportWithUserSection(@{ @"old_key" : @"old_val", @"keep" : @"yes" });
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -595,7 +597,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeReportWithUserSection(@{ @"old_key" : @"old_val" });
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -611,7 +613,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeReportWithUserSection(@{ @"shared" : @"from_json" });
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -628,7 +630,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
 
     // Report with no user section
     NSDictionary *report = @{ @"crash" : @ {} };
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -647,7 +649,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -664,10 +666,85 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     NSString *path = buildSidecarFile(self.tempDir, nil);
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
-    // No records -> returns unchanged copy (NULL means failure)
-    XCTAssertTrue(result != nil);
+    // No records: an equal copy, not nil (the retry signal).
+    XCTAssertEqualObjects(result, report);
+}
+
+#pragma mark - The user section
+
+- (void)testASidecarThatAddsNothingAddsNoUserSection
+{
+    NSString *path = buildSidecarFile(self.tempDir, ^(KSKeyValueStore *store) {
+        kskvs_setString(store, "gone", "soon");
+        kskvs_removeValue(store, "gone");
+    });
+
+    NSDictionary *report = makeMinimalReport();
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
+        (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
+    XCTAssertEqualObjects(result, report);
+    XCTAssertNil(result[KSCrashField_User]);
+}
+
+- (void)testAUserValueThatIsNotAnObjectStaysWhenTheSidecarAddsNothing
+{
+    NSString *path = buildSidecarFile(self.tempDir, nil);
+
+    NSMutableDictionary *report = [makeMinimalReport() mutableCopy];
+    report[KSCrashField_User] = @"not an object";
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
+        (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
+    XCTAssertEqualObjects(result[KSCrashField_User], @"not an object");
+}
+
+- (void)testAUserValueThatIsNotAnObjectIsReplacedWhenTheSidecarAddsKeys
+{
+    NSString *path = buildSidecarFile(self.tempDir, ^(KSKeyValueStore *store) {
+        kskvs_setString(store, "user_id", "abc123");
+    });
+
+    NSMutableDictionary *report = [makeMinimalReport() mutableCopy];
+    report[KSCrashField_User] = @"not an object";
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
+        (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
+    XCTAssertEqualObjects(result[KSCrashField_User], @{ @"user_id" : @"abc123" });
+}
+
+#pragma mark - Scope and retry
+
+- (void)testTheFinalPassLeavesTheReportAlone
+{
+    NSDictionary *report = makeMinimalReport();
+    CFDictionaryRef result =
+        kscm_userinfo_createEditedReport((__bridge CFDictionaryRef)report, NULL, KSCrashSidecarScopeFinal, NULL);
+    XCTAssertTrue(result == (__bridge CFDictionaryRef)report);
+    if (result != NULL) {
+        CFRelease(result);
+    }
+}
+
+// A sidecar that cannot be opened for a reason other than its absence may open
+// later, so the stitch asks to be retried rather than delivering without it.
+- (void)testAnUnreadableSidecarAsksForARetry
+{
+    if (geteuid() == 0) {
+        XCTSkip(@"Root reads a file with no permissions, so there is no failure to observe");
+    }
+    NSString *path = buildSidecarFile(self.tempDir, ^(KSKeyValueStore *store) {
+        kskvs_setString(store, "user_id", "abc123");
+    });
+    XCTAssertEqual(chmod(path.fileSystemRepresentation, 0), 0);
+
+    NSDictionary *report = makeMinimalReport();
+    CFDictionaryRef result = kscm_userinfo_createEditedReport((__bridge CFDictionaryRef)report, path.UTF8String,
+                                                              KSCrashSidecarScopeRun, NULL);
+    chmod(path.fileSystemRepresentation, 0644);
+    XCTAssertTrue(result == NULL);
+    if (result != NULL) {
+        CFRelease(result);
+    }
 }
 
 #pragma mark - Dates
@@ -682,7 +759,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 
@@ -705,7 +782,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeReportWithUserSection(@{ @"cart" : @"stale" });
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
     XCTAssertNil(result[KSCrashField_User][@"cart"]);
@@ -718,7 +795,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeReportWithUserSection(@{ @"name" : @"stale" });
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
     XCTAssertNil(result[KSCrashField_User][@"name"]);
@@ -737,7 +814,7 @@ static NSString *writeRawSidecar(NSString *dir, NSData *data)
     });
 
     NSDictionary *report = makeMinimalReport();
-    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createStitchedReport(
+    NSDictionary *result = (__bridge_transfer NSDictionary *)kscm_userinfo_createEditedReport(
         (__bridge CFDictionaryRef)report, path.UTF8String, KSCrashSidecarScopeRun, NULL);
     XCTAssertTrue(result != nil);
 

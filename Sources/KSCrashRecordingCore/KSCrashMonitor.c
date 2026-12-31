@@ -564,6 +564,12 @@ size_t kscm_copyStitchableMonitors(KSCrashStitchableMonitor *buffer, size_t capa
     return kscmr_copyStitchableMonitors(&g_state.monitors, buffer, capacity);
 }
 
+bool kscm_copyStitchableMonitor(const char *monitorId, KSCrashStitchableMonitor *out)
+{
+    init();
+    return kscmr_copyStitchableMonitor(&g_state.monitors, monitorId, out);
+}
+
 void kscm_setReportSidecarFilePathProvider(KSCrashReportSidecarFilePathProviderFunc provider)
 {
     init();

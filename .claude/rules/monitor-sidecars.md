@@ -8,6 +8,7 @@ paths:
   - "Sources/KSCrashRecordingCore/include/KSCrashMonitorAPI.h"
   - "Sources/KSCrashRecording/Monitors/*Sidecar*"
   - "Sources/KSCrashRecording/Monitors/*Stitch*"
+  - "Sources/KSCrashRecordingCore/**/KS*Sidecar*"
   - "Sources/KSCrashRecording/KSCrashC.c"
   - "Sources/KSCrashRecording/include/KSCrashC.h"
 ---
@@ -16,11 +17,13 @@ paths:
 
 Sidecars allow monitors to store auxiliary data alongside crash reports without modifying the main report. This is important for monitors (like the Watchdog) that need to update report data after initial writing — doing so with ObjC JSON parsing during a hang would risk deadlocking on the same runtime locks being monitored.
 
+The settled decisions for stitching and the run sidecars, with their reasons, are in `.github/instructions/stitching.instructions.md`. Read it before changing either.
+
 ### How Sidecars Work
 
 1. **Writing**: A monitor can request a sidecar path at any time and write auxiliary data there. For example, a monitor might write the initial sidecar during event handling and update it periodically afterwards as conditions change.
 
-2. **At report delivery time** (next app launch): When the report store reads a report via `kscrs_readReport`, it scans the sidecar directories for matching files and calls each monitor's `createStitchedReport` callback to merge sidecar data into the report before delivery.
+2. **At report delivery time** (next app launch): When the report store reads a report via `kscrs_readReport`, it scans the sidecar directories for matching files and calls each monitor's stitch slots (`stitchData`, `createEditedReport`) to merge sidecar data into the report before delivery.
 
 3. **Cleanup**: Sidecars are automatically deleted when their associated report is deleted (via `kscrs_deleteReportWithID` or `kscrs_deleteAllReports`).
 
@@ -79,32 +82,46 @@ Both callbacks create the necessary subdirectories automatically and return `fal
 
 ### Stitching Sidecars into Reports (Monitor Side)
 
-To merge sidecar data into reports at delivery time, implement the `createStitchedReport` field in `KSCrashMonitorAPI`:
+A monitor takes part in stitching through one or both of two slots on `KSCrashMonitorAPI`. The settled rules, with their reasons, are under "The stitch protocols" in `stitching.instructions.md`.
+
+**`stitchData`** hands back only the monitor's own data:
 
 ```c
-CFDictionaryRef (*createStitchedReport)(CFDictionaryRef reportDict, const char *sidecarPath,
-                                        KSCrashSidecarScope scope, void *context);
+bool (*stitchData)(CFDictionaryRef report, const char *sidecarPath, KSCrashSidecarScope scope,
+                   KSCrashStitchPayload *out, void *context);
 ```
 
-Follows the CF Create Rule:
+- `out->json` receives one JSON object as malloc'd UTF-8 text (`out->length` bytes), which the store frees; NULL is nothing to add. The store decodes it with `ksstitch_containerFromJSON` (the same rules the UserInfo stitch applies to a metadata record: nulls dropped after the decode; an unrepresentable string, an escaped NUL, a non-finite number or nesting too deep for where it lands refuses it) and sets its members over `monitor_data.<monitorId>` at the report root, each call over the one before. A payload that is not an object, or is refused, adds nothing and is logged.
+- Returns false for a failure a later try could get past; true otherwise, with or without data.
 
-- `reportDict`: The decoded report dictionary (toll-free bridged to NSDictionary). Owned by the caller, the callback must not release it.
-- `sidecarPath`: Path to this monitor's sidecar file for the given report.
-- `scope`: `KSCrashSidecarScopeReport` for per-report sidecars, `KSCrashSidecarScopeRun` for per-run sidecars.
-- `context`: The monitor's opaque context pointer (same as `api->context`).
-- Returns: A +1 `CFDictionaryRef` with the (possibly modified) report, or `NULL` on failure. The caller takes ownership via `__bridge_transfer` to ARC. For no-op returns (e.g. wrong scope), `CFRetain` the input and return it.
+**`createEditedReport`** edits the whole report, under the CF Create Rule:
 
-`NULL` signals a stitch error. During finalization this aborts the write-back so the report can be retried on next app launch. During normal reads the error is silent and the original dict is kept.
+```c
+CFDictionaryRef (*createEditedReport)(CFDictionaryRef reportDict, const char *sidecarPath,
+                                      KSCrashSidecarScope scope, void *context);
+```
 
-**Placement contract**: a custom monitor puts its data in a framework-owned namespace, `monitor_data.<monitorID>` at the report root for delivery-time data, or `crash.error.monitor_data.<monitorID>` for the crashing monitor's own section (the crash-time writer fences `writeInReportSection` output there). One built-in bypasses the namespace at its own key: `corpse` is a private scratch dump at `crash.error.corpse`, consumed and deleted by the corpse monitor's final-pass stitch. A profile is not a monitor's section: its writer sets the typed `crash.error.profile` through the report model, with `KSCrash.shared.report`. A section must be a JSON object; anything else fails typed delivery of the whole report. Both namespaces are preserved by the typed `Report` model (`report.monitorData` / `error.monitorData`, decoded on demand via `monitorData(_:for:)`). Mutating standard report fields is reserved for built-in monitors whose fields exist in the typed model; additions to arbitrary unmodeled fields are not preserved in delivered payloads.
+- `reportDict`: The report as stitched so far (toll-free bridged to NSDictionary). Owned by the caller, the callback must not release it.
+- Returns: A +1 `CFDictionaryRef` with the (possibly modified) report, or `NULL` for a failure a later try could get past. For no-op returns (e.g. wrong scope), `CFRetain` the input and return it.
+- An edited report whose `report.id`, `report.run_id` or `report.monitor_id` changed is refused: the walk keeps the report it passed in and logs the monitor's id.
 
-Run sidecars are stitched first, then per-report sidecars, so per-report data can override per-run data. Within each scope, monitors stitch in ascending `KSCrashMonitorAPI.priority` order (ties break on monitor id), so a higher-priority monitor stitches later and wins on overlapping keys. The built-in layers are the named `KSCrashStitchPriority*` constants in `KSCrashMonitorAPI.h` (Lifecycle < Resource < System < UserInfo < Watchdog < Corpse, spaced by 10); plugins default to 0. A test pins the ladder (`testBuiltInStitchPriorityLadder`).
+A monitor with both slots has its `stitchData` placed first, so its edit sees the result. Both slots are called inside an `@try`, as is the placement, since an exception unwinding with the store's mutex held would leave it locked.
 
-After both sidecar scopes, a **final pass** (`KSCrashSidecarScopeFinal`) calls every registered monitor's `createStitchedReport` once with a NULL `sidecarPath`, in the same priority order: the last chance to modify a report before it is handed out, drawing on the report itself rather than a sidecar file (the corpse monitor overlays its embedded snapshot this way). Because every monitor with a stitch callback receives this call, implementations must return the input retained for scopes they do not handle; guard on scope before touching `sidecarPath`. A NULL returned in the final pass is taken as "nothing to add", not as a stitch error: there is no sidecar a retry could reread, and a plugin written to the older contract (a path on every call) returns NULL exactly there.
+A failure (false, or `NULL`) during finalization aborts the write-back so the report can be retried on the next read, except on the hang-recovery path: there `closeHangRecord` deletes the hang report when `kscrs_finalizeReport` returns false, because its on-disk form carries a faked `SIGKILL` that only the recovered rewrite removes. On a read the report is not handed out: it stays on disk unchanged, and the Swift send reports it kept (`ReportReadError.stitchFailed`) and reads it again next send, for at most `maxStitchAttempts` reads (default 3). The store counts them in its index, `Reports/store-index.json` (report id to failed attempts, written under `g_mutex`, entries for reports that are gone dropped by `kscrs_reclaimAbandonedFiles`); the last read hands the report out without the failing monitors' data, and the entry stays at the limit so a send that keeps the report for another reason does not start its tries over. A read with no report id to count (`kscrs_readReportAtPath`) hands it out on the first failure.
+
+The built-in stitchers that read one sidecar keep the `createEditedReport` contract through `ksstitch_stitchedReport` (`KSCrashStitch.{h,m}`): it holds the scope guard and the read verdicts in one place and hands the stitcher a mutable copy of the report to edit, and `ksstitch_object` finds or creates a section. The helper works in ARC `NSDictionary`, so each stitcher converts to the slot's CF ownership once, where it returns. A new built-in stitcher uses it rather than restating the contract. A stitcher that also does work in the final pass, which reads no sidecar, does that before calling the helper: Lifecycle adds `session_id` there (from the run's `.sessions` log, so a run whose sidecar is gone or corrupt still gets it), and Watchdog decides the cause of death of a report its run pass could not stitch.
+
+A Swift monitor conforms to `ReportStitching` (`stitchData`) or `ReportEditing` (`editReport`), and the bridge fills the matching slot (see `swift-monitors.md`).
+
+A `monitor_data` section is a JSON object: anything else fails typed delivery of the whole report. Data the typed `Report` model does not carry is not part of a delivered `Report`; `report.monitorData` and `error.monitorData` carry the monitor sections (decoded on demand via `monitorData(_:for:)`). The corpse monitor's scratch dump lives at `crash.error.corpse` and is moved to the report root as `corpse` by its final-pass stitch.
+
+Run sidecars are stitched first, then per-report sidecars, so per-report data can override per-run data. Every pass runs in one fixed order (`kscrs_sortForStitching`): KSCrash's own stitchers first, in a fixed list in `KSCrashReportStoreC.m` (Lifecycle, Resource, System, UserInfo, Watchdog: Watchdog last, since its stitch can rewrite the report's type and must see every other built-in's data), then every plugin's `stitchData` in id order, then every plugin's `createEditedReport` in id order. A plugin registered under a built-in's id is still a plugin: the registry's kind decides. There is no priority; why is under "The stitch priority is removed" in `stitching.instructions.md`.
+
+After both sidecar scopes, a **final pass** (`KSCrashSidecarScopeFinal`) calls every registered monitor that stitches once with a NULL `sidecarPath`, in the same fixed order: the last chance to modify a report before it is handed out, drawing on the report itself rather than a sidecar file (the corpse monitor overlays its embedded snapshot this way). Because every stitching monitor receives this call, implementations must add nothing for scopes they do not handle; guard on scope before touching `sidecarPath`. A failure in the final pass is taken as "nothing to add", not as a stitch error: there is no sidecar a retry could reread, and a plugin written to the older contract (a path on every call) fails exactly there.
 
 This never runs inside a crash handler, so ObjC and heap allocation are safe here. It runs whenever a report is completed: when the store reads one for delivery, and when one is finalized during its own run.
 
-It also runs **under the report store's mutex**, which is not recursive, so a stitch callback must not call back into the store (reading `reportCount`, deleting a report, reading another report): that deadlocks the calling thread, which at launch is the main thread. This applies to all three passes, not just the final one, but the final pass is where it is easiest to hit, since every monitor with a `createStitchedReport` receives it whether or not it wrote a sidecar.
+It also runs **under the report store's mutex**, which is not recursive, so a stitch callback must not call back into the store (reading `reportCount`, deleting a report, reading another report): that deadlocks the calling thread, which at launch is the main thread. This applies to all three passes, not just the final one, but the final pass is where it is easiest to hit, since every stitching monitor receives it whether or not it wrote a sidecar.
 
 ### Configuration
 
@@ -113,9 +130,10 @@ The sidecars directories are configured via `KSCrashReportStoreCConfiguration.re
 ### Key Files
 
 - `KSCrashMonitorContext.h`: `KSCrashReportSidecarPathProviderFunc`, `KSCrashSidecarRunPathProviderFunc` typedefs and `getReportSidecarPath`, `getRunSidecarPath` callback fields
-- `KSCrashMonitorAPI.h`: `createStitchedReport` callback field on `KSCrashMonitorAPI`
+- `KSCrashMonitorAPI.h`: the `stitchData` and `createEditedReport` slots on `KSCrashMonitorAPI`, and `KSCrashStitchPayload`
 - `KSCrashMonitor.h/.c`: `kscm_setReportSidecarPathProvider()` and `kscm_setRunSidecarPathProvider()` to register path providers
-- `KSCrashReportStoreC.c`: Internal sidecar path generation, cleanup, stitching, and orphan cleanup logic
+- `KSCrashReportStoreC.m`: Internal sidecar path generation, cleanup, stitching, and orphan cleanup logic
+- `KSCrashStitch.{h,m}`: The stitch contract the built-in stitchers share
 - `KSCrashReportStoreC+Private.h`: `kscrs_getReportSidecarFilePathForReport()` and `kscrs_getRunSidecarFilePath()` exported for use by path providers
 - `KSCrashCConfiguration.h`: `reportSidecarsPath` and `runSidecarsPath` fields on `KSCrashReportStoreCConfiguration`
 - `KSCrashC.c`: Wires up the sidecar path provider callbacks during install
@@ -126,6 +144,6 @@ By default, sidecars are stitched into reports at next app launch when the repor
 
 Finalization is triggered by passing `finalize=true` to `handleWithResult`. The handler writes the report and fires `didWriteReport` inside the event callback, then resumes suspended threads, frees the exception slot, and finally calls the separate `onFinalizeReport` callback which runs `kscrs_finalizeReport`. This ordering ensures finalization (ObjC/JSON/file I/O) never runs while threads are suspended.
 
-Monitors that finalize: User (non-terminal reports, and every snapshot written with `KSCrash.shared.report`, profiles included), NSException (user-reported). Watchdog finalizes its own report in `closeHangRecord()` on the watchdog thread, once the hang has ended, so it passes `finalize=false`. Finalization is ignored for locally fatal reports (`kscexc_isLocallyFatal`); a remote-subject fatal report, such as a corpse capture, does finalize.
+Monitors that finalize: User (non-terminal reports, and every snapshot written with `KSCrash.shared.report`, profiles included), NSException (user-reported). Watchdog finalizes its own report in `closeHangRecord()` on the watchdog thread, once the hang has ended, so it passes `finalize=false`. Finalization is ignored for locally fatal reports (`kscexc_isLocallyFatal`). A remote-subject fatal report does not end this process, so it could finalize; a corpse capture does not ask to, and is stitched when the app's store reads it.
 
 Finalization is not async-signal-safe, so it must only be used for non-fatal reports where the app continues running normally. Already-finalized reports are skipped on next-launch reads to avoid redundant stitching.
