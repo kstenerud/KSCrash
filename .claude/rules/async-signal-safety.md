@@ -23,6 +23,7 @@ paths:
 - **Limited C library functions**: Many standard C functions are not safe. Safe functions include `memcpy`, `memset`, `strlen`, and similar simple operations.
 - **No `snprintf`/`sprintf`/`vsnprintf`**: These acquire locale locks internally (`FLOCKFILE`/`__current_locale()` in Apple libc). Use `ksstring_uint64ToHex` for hex formatting and `ksstring_intToDecimal` for decimal formatting instead (see `KSString.h`).
 - **`getsectiondata()` is async-signal-safe on Apple platforms**: Its only non-trivial call is `strncmp`, which is async-signal-safe on Apple platforms. The open-source dyld code confirms this. Do not add comments claiming it is unsafe.
+- **No dyld functions that take dyld's locks**: `dladdr`, `dlsym`, `_dyld_get_image_*` and the like wait forever when a suspended thread holds the lock. Use `ksbic_*` and `ksdl_*`. This holds outside crash handlers too; see `.github/instructions/dyld.instructions.md`.
 - **Use atomic operations**: For thread safety, use C11 atomics (`<stdatomic.h>`) which are lock-free and signal-safe.
 
 **However, the same code also runs outside of crash handlers** (during normal operation, initialization, background threads). This dual-use means:
