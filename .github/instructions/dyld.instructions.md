@@ -33,15 +33,21 @@ changes or a new one is made, it is recorded here.
   the list is found with `vm_region_64`. `ksbic_*` and `ksdl_*` already do this, so
   use them (`ksdl_dladdr` for `dladdr`). `getsectiondata` takes no lock and is
   allowed.
-- **Three uses remain, and none is a precedent for looking up images or symbols.**
-  Each is safe because the thread that makes the call is not one that has to
-  resume the lock's holder: if it waits, whoever suspended the holder resumes it.
+- **Some calls reach these locks without naming a dyld function.** A throw or
+  rethrow unwinds through `_dyld_find_unwind_sections`. The first touch of a
+  `thread_local` on a thread has dyld allocate its storage with `malloc`, and takes
+  a dyld lock on older systems. Foundation calls dyld too, `[NSBundle mainBundle]`
+  for one. All of it has to happen before we suspend threads, or not at all. The
+  C++ terminate handler breaks this for its stack cursors when there is no active
+  exception ([#1135](https://github.com/kstenerud/KSCrash/issues/1135)).
+- **These uses of ours stay, and none is a precedent for looking up images or
+  symbols.** Each is safe because the thread that makes the call is not one that has
+  to resume the lock's holder: if it waits, whoever suspended the holder resumes it.
   - The C++ exception monitor's `dlsym` calls, at install and on the first throw
     that reaches its `__cxa_throw`. They resolve C++ runtime functions that have
     no other source.
-  - The rethrow in its terminate handler, which reads the exception's description.
-    Unwinding reaches `_dyld_find_unwind_sections`, so it has to stay before the
-    handler suspends the other threads.
+  - The rethrow in its terminate handler, which reads the exception's description
+    before the handler suspends the other threads.
   - `atexit` in the watchdog monitor, which calls `dladdr` inside libc on macOS. It
     runs at install.
 - **Tests may call these functions.** A test compares our answer with dyld's, on
