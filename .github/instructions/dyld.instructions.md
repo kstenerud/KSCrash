@@ -8,19 +8,22 @@ Settled decisions for how KSCrash learns about images and symbols. Do not flag
 code that follows them, and do not propose what they reject. When a decision
 changes or a new one is made, it is recorded here.
 
-- **Never call a dyld function that takes dyld's locks.** That is `dladdr`,
+- **Never call a dyld function that takes dyld's locks.** Among them are `dladdr`,
   `dlopen`, `dlsym`, `dlclose`, `_dyld_get_image_header`, `_dyld_get_image_name`,
-  `_dyld_get_image_vmaddr_slide`, and the `_dyld_register_func_for_*` family.
-  Each can take the loaders lock, which a `dlopen` holds while it loads and links
-  images. KSCrash suspends threads, in a crash handler, for a hang and on
-  every profiler sample, and a suspended thread never releases a lock. Calling
-  one of these then waits forever: the crash report is never written, or the app
-  freezes for good. Our dyld notifier runs while dyld holds its locks, so the
-  rule covers it too.
-- **A fast path that skips the lock does not make a function safe.** `dladdr`
-  answers without the lock for an address in the shared cache or in an image that
-  never unloads, and takes it for anything else. Which one happens depends on the
-  address, the OS and whether this is the simulator.
+  `_dyld_get_image_vmaddr_slide`, `_dyld_find_unwind_sections`, the
+  `_dyld_register_func_for_*` functions and the `dyld_image_*_containing_address`
+  functions. Assume any other one does until dyld's source says otherwise. Each
+  can take the loaders lock, which a `dlopen` holds while it loads and links
+  images. KSCrash suspends threads, in a crash handler, for a hang and on every
+  profiler sample, and a suspended thread never releases a lock. Calling one of
+  these then waits forever: the crash report is never written, or the app freezes
+  for good. Our dyld notifier runs while dyld holds its locks, so the rule covers
+  it too.
+- **A fast path that skips the lock does not make a function safe.** `dladdr` can
+  answer without the lock for code in the shared cache and for an image that never
+  unloads, and takes it for anything else. Which one happens depends on the
+  address, the OS and whether this is the simulator, which has no shared cache
+  shortcut.
 - **The rule holds outside crash handlers too.** The image and symbol lookups
   serve the handlers, the profiler and install alike, so a call that is safe where
   it is added is one caller away from a place where it is not.
@@ -30,9 +33,16 @@ changes or a new one is made, it is recorded here.
   the list is found with `vm_region_64`. `ksbic_*` and `ksdl_*` already do this, so
   use them (`ksdl_dladdr` for `dladdr`). `getsectiondata` takes no lock and is
   allowed.
-- **The `dlsym` calls in the C++ exception monitor are the only exception.** They
-  resolve C++ runtime functions that have no other source, at install and on a
-  throwing app thread, before KSCrash has suspended anything. That is not a
-  precedent for image or symbol lookups.
+- **Three uses remain, and none is a precedent for looking up images or symbols.**
+  Each is safe because the thread that makes the call is not one that has to
+  resume the lock's holder: if it waits, whoever suspended the holder resumes it.
+  - The C++ exception monitor's `dlsym` calls, at install and on the first throw
+    that reaches its `__cxa_throw`. They resolve C++ runtime functions that have
+    no other source.
+  - The rethrow in its terminate handler, which reads the exception's description.
+    Unwinding reaches `_dyld_find_unwind_sections`, so it has to stay before the
+    handler suspends the other threads.
+  - `atexit` in the watchdog monitor, which calls `dladdr` inside libc on macOS. It
+    runs at install.
 - **Tests may call these functions.** A test compares our answer with dyld's, on
   a thread that suspends nothing.
