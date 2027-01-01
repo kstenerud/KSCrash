@@ -590,27 +590,29 @@ static bool populateCacheEntry(const struct mach_header *header, const char *nam
     return populateUnwindSections(header, name, entry);
 }
 
+// The simulator's own dyld, NULL anywhere else. Kept apart from the cache, whose entries a flush drops
+// and a holder locks away, and complete, so that a miss can answer from it without parsing the image.
+static _Atomic(const KSBinaryImageRange *) g_simulatorDyld = NULL;
+
 // Linear scan through dyld images to find one containing the address.
 // If outEntry is provided, populates it with full image info for caching.
 static const struct mach_header *linearScanForAddress(uintptr_t address, KSBinaryImageRange *outEntry)
 {
-    KSBinaryImageRange tempEntry = { 0 };
-
     // The simulator's dyld goes before the list, not after it like the host's. A thread sampled inside
     // a dlopen has dozens of frames in it, and can be suspended while its notifier holds the cache,
     // which sends every one of them here. After the list, each would cost a scan of every image.
-    const struct mach_header *simulatorDyld = ksbic_getSimulatorDyldHeader();
-    if (simulatorDyld != NULL && populateCacheEntry(simulatorDyld, ksbic_getSimulatorDyldPath(), &tempEntry) &&
-        addressInCachedSegments(&tempEntry, address)) {
+    const KSBinaryImageRange *simulatorDyld = atomic_load(&g_simulatorDyld);
+    if (simulatorDyld != NULL && addressInCachedSegments(simulatorDyld, address)) {
         if (outEntry) {
-            *outEntry = tempEntry;
+            *outEntry = *simulatorDyld;
         }
-        return simulatorDyld;
+        return simulatorDyld->header;
     }
 
     uint32_t count = 0;
     const ks_dyld_image_info *images = ksbic_getImages(&count);
 
+    KSBinaryImageRange tempEntry = { 0 };
     for (uint32_t i = 0; images != NULL && i < count; i++) {
         const struct mach_header *header = images[i].imageLoadAddress;
         if (header == NULL) {
@@ -812,15 +814,15 @@ static void ksbic_dyld_image_notifier(enum dyld_image_mode mode, uint32_t infoCo
     }
 }
 
-// The simulator's own dyld. Atomic because lookups read it from crash handlers. It is never unmapped,
-// so it is found once and kept: a reset drops the cache, not this.
-static _Atomic(const struct mach_header *) g_simulatorDyldHeader = NULL;
-
 #if TARGET_OS_SIMULATOR
-// Finds dyld_sim by walking the process's memory regions. It is mapped by the host's dyld, which
-// records it nowhere we can rely on: dyld-1241 and earlier put it in infoArray, dyld-1284 and later
-// do not, and it is never in uuidArray. Asking dyld for it would take dyld's locks, which is not
-// allowed here (.github/instructions/dyld.instructions.md).
+// What g_simulatorDyld points to. Init fills it before it publishes the pointer, and nothing writes to
+// it after that.
+static KSBinaryImageRange g_simulatorDyldStorage;
+
+// Finds dyld_sim by walking the process's memory regions. It is mapped by the host's dyld, and only
+// dyld-1241 and earlier put it in infoArray and uuidArray; dyld-1284 and later put it in neither.
+// Asking dyld for it would take dyld's locks, which is not allowed here
+// (.github/instructions/dyld.instructions.md).
 //
 // Runs at init only. It makes one kernel call per region, and dyld_sim is among the first few dozen.
 static const struct mach_header *findSimulatorDyld(const struct mach_header *hostDyld)
@@ -852,6 +854,35 @@ static const struct mach_header *findSimulatorDyld(const struct mach_header *hos
             }
         }
         address += size;
+    }
+}
+
+static void cacheSimulatorDyld(const struct mach_header *hostDyld)
+{
+    atomic_store(&g_simulatorDyld, NULL);
+    const struct mach_header *header = findSimulatorDyld(hostDyld);
+    if (header == NULL) {
+        return;
+    }
+
+    // A host that lists it gives its full path. The image itself does not help: its LC_ID_DYLINKER
+    // says /usr/lib/dyld, the same as the host's.
+    const char *path = NULL;
+    uint32_t count = 0;
+    const ks_dyld_image_info *images = ksbic_getImages(&count);
+    for (uint32_t i = 0; images != NULL && i < count && path == NULL; i++) {
+        if (images[i].imageLoadAddress == header) {
+            path = images[i].imageFilePath;
+        }
+    }
+
+    if (!populateCacheEntry(header, path != NULL ? path : "/usr/lib/dyld_sim", &g_simulatorDyldStorage)) {
+        return;
+    }
+    atomic_store(&g_simulatorDyld, &g_simulatorDyldStorage);
+    // With an older host and runtime it is the first image in the list, and init has cached that one.
+    if (findByHeader(&g_cache_storage, header) < 0) {
+        insertSortedCacheEntry(&g_cache_storage, &g_simulatorDyldStorage);
     }
 }
 #endif
@@ -897,14 +928,7 @@ void ksbic_init(void)
     }
 
 #if TARGET_OS_SIMULATOR
-    if (ksbic_getSimulatorDyldHeader() == NULL) {
-        atomic_store_explicit(&g_simulatorDyldHeader, findSimulatorDyld(allInfo->dyldImageLoadAddress),
-                              memory_order_relaxed);
-    }
-    KSBinaryImageRange simulatorDyldEntry;
-    if (populateCacheEntry(ksbic_getSimulatorDyldHeader(), ksbic_getSimulatorDyldPath(), &simulatorDyldEntry)) {
-        insertSortedCacheEntry(&g_cache_storage, &simulatorDyldEntry);
-    }
+    cacheSimulatorDyld(allInfo->dyldImageLoadAddress);
 #endif
 
     atomic_store(&g_cache_ptr, &g_cache_storage);
@@ -996,11 +1020,15 @@ const char *ksbic_getDyldPath(void)
 
 const struct mach_header *ksbic_getSimulatorDyldHeader(void)
 {
-    return atomic_load_explicit(&g_simulatorDyldHeader, memory_order_relaxed);
+    const KSBinaryImageRange *simulatorDyld = atomic_load(&g_simulatorDyld);
+    return simulatorDyld != NULL ? simulatorDyld->header : NULL;
 }
 
-// Not read from the image: its LC_ID_DYLINKER says /usr/lib/dyld, the same as the host's.
-const char *ksbic_getSimulatorDyldPath(void) { return "/usr/lib/dyld_sim"; }
+const char *ksbic_getSimulatorDyldPath(void)
+{
+    const KSBinaryImageRange *simulatorDyld = atomic_load(&g_simulatorDyld);
+    return simulatorDyld != NULL ? simulatorDyld->name : NULL;
+}
 
 // For testing purposes only. Used with extern in test files.
 // Test seam: lower (or restore) the cache's effective capacity so the cache-full branch becomes

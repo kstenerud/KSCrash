@@ -212,11 +212,14 @@ const char *_Nonnull ksbic_getDyldPath(void);
 const struct mach_header *_Nullable ksbic_getSimulatorDyldHeader(void);
 
 /**
- * Get the file path of the simulator's dyld, relative to the simulator runtime's root.
+ * Get the file path of the simulator's dyld.
  *
- * @return The file path of the simulator's dyld.
+ * This function is async-signal-safe.
+ *
+ * @return The full path when dyld's image list has it, otherwise the path relative to the simulator
+ *         runtime's root. NULL whenever ksbic_getSimulatorDyldHeader() returns NULL.
  */
-const char *_Nonnull ksbic_getSimulatorDyldPath(void);
+const char *_Nullable ksbic_getSimulatorDyldPath(void);
 
 /**
  * Copy the LC_UUID of a binary image.

@@ -1576,7 +1576,7 @@ static void countImageListReads(int step)
     const struct mach_header *simulatorDyld = ksbic_getSimulatorDyldHeader();
     XCTAssertTrue(simulatorDyld != NULL);
     XCTAssertNotEqual(simulatorDyld, ksbic_getDyldHeader());
-    XCTAssertEqual(strcmp(ksbic_getSimulatorDyldPath(), "/usr/lib/dyld_sim"), 0);
+    XCTAssertEqualObjects(@(ksbic_getSimulatorDyldPath()).lastPathComponent, @"dyld_sim");
 }
 
 - (void)testSimulatorDyldIsCachedAtInit
@@ -1604,6 +1604,42 @@ static void countImageListReads(int step)
         XCTAssertEqual(ksbic_testcode_cacheCount(), 1u, @"the miss puts it back");
     } @finally {
         releaseSyntheticImage(page);
+    }
+}
+
+// Older macOS hosts list the simulator's dyld, under its full path. With an older runtime it even comes
+// before the app, which puts it where init expects the main executable.
+- (void)testSimulatorDyldIsCachedOnceUnderThePathDyldListsItBy
+{
+    extern void ksbic_resetCache(void);
+    const char *const path = "/fake/RuntimeRoot/usr/lib/dyld_sim";
+    struct dyld_image_info images[2] = {
+        { ksbic_getSimulatorDyldHeader(), path, 0 },
+        { ksbic_getAppHeader(), "/fake/app", 0 },
+    };
+    ksbic_resetCache();
+    g_fakeAllImageInfos = *realAllImageInfos();
+    g_fakeAllImageInfos.infoArray = images;
+    g_fakeAllImageInfos.infoArrayCount = 2;
+    ksbic_testcode_setAllImageInfos(&g_fakeAllImageInfos);
+    @try {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        ksbic_init();
+#pragma clang diagnostic pop
+        XCTAssertEqual(ksbic_testcode_cacheCount(), 2u, @"the simulator's dyld and the host's, once each");
+
+        const char *name = NULL;
+        XCTAssertEqual(ksbic_findImageForAddress(addressInCallingDyld(), NULL, &name), images[0].imageLoadAddress);
+        XCTAssertEqual(name, path);
+        XCTAssertEqual(ksbic_getSimulatorDyldPath(), path);
+    } @finally {
+        ksbic_resetCache();
+        ksbic_testcode_setAllImageInfos(NULL);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        ksbic_init();
+#pragma clang diagnostic pop
     }
 }
 

@@ -42,6 +42,7 @@ extern void ksbic_testcode_setAllImageInfos(struct dyld_all_image_infos *infos);
 #import "KSDynamicLinker.h"
 #import "KSJSONCodec.h"
 #import "KSMachineContext.h"
+#import "KSStackCursor_Backtrace.h"
 #import "KSStackCursor_SelfThread.h"
 #import "MonitorTestControl.h"
 
@@ -623,28 +624,32 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 
 #if TARGET_OS_SIMULATOR
 
-- (NSUInteger)simulatorDyldEntriesInReport:(NSDictionary *)report
+- (NSArray<NSDictionary *> *)simulatorDyldEntriesInReport:(NSDictionary *)report
 {
-    const uint64_t address = (uint64_t)(uintptr_t)ksbic_getSimulatorDyldHeader();
-    XCTAssertNotEqual(address, 0u);
-    NSUInteger entries = 0;
+    const struct mach_header *header = ksbic_getSimulatorDyldHeader();
+    uint8_t uuid[16] = { 0 };
+    XCTAssertTrue(ksbic_copyUUIDForHeader(header, uuid));
+    NSString *uuidString = [[NSUUID alloc] initWithUUIDBytes:uuid].UUIDString;
+
+    NSMutableArray *entries = [NSMutableArray array];
     for (NSDictionary *image in report[@"binary_images"]) {
-        if ([image[@"image_addr"] unsignedLongLongValue] == address) {
-            XCTAssertEqualObjects(image[@"name"], @"/usr/lib/dyld_sim");
-            XCTAssertNotNil(image[@"uuid"]);
-            entries++;
+        if ([image[@"image_addr"] unsignedLongLongValue] == (uint64_t)(uintptr_t)header) {
+            XCTAssertEqualObjects([image[@"name"] lastPathComponent], @"dyld_sim");
+            XCTAssertEqualObjects([image[@"uuid"] uppercaseString], uuidString);
+            [entries addObject:image];
         }
     }
     return entries;
 }
 
-- (NSDictionary *)writeReportWithLiveBinaryImages
+// A report of this process whose crashed thread has the one given frame.
+- (NSDictionary *)writeReportWithLiveBinaryImagesAndFrame:(uintptr_t)frame
 {
     struct KSMachineContext machineContext = { 0 };
     KSCrash_MonitorContext context = { 0 };
     [self fillWriterContext:&context machineContext:&machineContext];
     KSStackCursor stackCursor;
-    kssc_initSelfThread(&stackCursor, 0);
+    kssc_initWithBacktrace(&stackCursor, &frame, 1, 0);
     context.stackCursor = &stackCursor;
 
     NSString *path = [self temporaryReportPath];
@@ -659,11 +664,12 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 - (void)testReportListsTheSimulatorDyldOnce
 {
     ksdl_init();
-    XCTAssertEqual([self simulatorDyldEntriesInReport:[self writeReportWithLiveBinaryImages]], 1u);
+    NSDictionary *report = [self writeReportWithLiveBinaryImagesAndFrame:(uintptr_t)&writeFloatMonitorSection];
+    XCTAssertEqual([self simulatorDyldEntriesInReport:report].count, 1u);
 }
 
 // Whether dyld's own list holds the simulator's dyld depends on the macOS running the simulator,
-// so this plays the other kind of host.
+// so this plays a host that lists it. Such a host lists it under its full path.
 - (void)testReportListsTheSimulatorDyldOnceWhenDyldListsItToo
 {
     ksdl_init();
@@ -676,31 +682,34 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
 
     struct dyld_image_info images[2] = {
         { ksbic_getAppHeader(), "/fake/app", 0 },
-        { ksbic_getSimulatorDyldHeader(), "/usr/lib/dyld_sim", 0 },
+        { ksbic_getSimulatorDyldHeader(), "/fake/RuntimeRoot/usr/lib/dyld_sim", 0 },
     };
     infos.infoArray = images;
     infos.infoArrayCount = 2;
 
     ksbic_testcode_setAllImageInfos(&infos);
     @try {
-        XCTAssertEqual([self simulatorDyldEntriesInReport:[self writeReportWithLiveBinaryImages]], 1u);
+        NSDictionary *report = [self writeReportWithLiveBinaryImagesAndFrame:(uintptr_t)&writeFloatMonitorSection];
+        NSArray<NSDictionary *> *entries = [self simulatorDyldEntriesInReport:report];
+        XCTAssertEqual(entries.count, 1u);
+        XCTAssertEqualObjects(entries.firstObject[@"name"], @"/fake/RuntimeRoot/usr/lib/dyld_sim");
     } @finally {
         ksbic_testcode_setAllImageInfos(NULL);
     }
 }
 
-// The main thread of a simulator process starts in the simulator's dyld, so its last frame is there.
-- (void)testCompactReportKeepsTheSimulatorDyldAFrameIsIn
+- (void)testCompactReportListsTheSimulatorDyldOnlyWhenAFrameIsInIt
 {
-    XCTAssertTrue(NSThread.isMainThread);
     ksdl_init();
     kscrashreport_setCompactBinaryImages(true);
     @try {
-        NSDictionary *report = [self writeReportWithLiveBinaryImages];
-        NSArray *frames = report[@"crash"][@"threads"][0][@"backtrace"][@"contents"];
-        NSArray *frameImages = [frames valueForKey:@"object_addr"];
-        XCTAssertTrue([frameImages containsObject:@((uintptr_t)ksbic_getSimulatorDyldHeader())]);
-        XCTAssertEqual([self simulatorDyldEntriesInReport:report], 1u);
+        uintptr_t inSimulatorDyld = (uintptr_t)ksbic_getSimulatorDyldHeader() + 0x1000;
+        NSDictionary *report = [self writeReportWithLiveBinaryImagesAndFrame:inSimulatorDyld];
+        XCTAssertEqual([self simulatorDyldEntriesInReport:report].count, 1u);
+
+        report = [self writeReportWithLiveBinaryImagesAndFrame:(uintptr_t)&writeFloatMonitorSection];
+        XCTAssertGreaterThan([report[@"binary_images"] count], 0u);
+        XCTAssertEqual([self simulatorDyldEntriesInReport:report].count, 0u);
     } @finally {
         kscrashreport_setCompactBinaryImages(false);
     }

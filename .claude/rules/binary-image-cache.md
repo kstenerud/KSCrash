@@ -40,9 +40,9 @@ comments at the list read and in the notifier repeat them.
   image. On macOS, plugin hosts (Audio Unit v2, JNI, native C plugins) do.
 - A simulator process has two dylds. The host's starts it and is
   `dyldImageLoadAddress`; the simulator's own, `dyld_sim`, runs every `dlopen`
-  after that. The host decides whether `dyld_sim` is in `infoArray`: dyld-1241
-  and earlier list it, dyld-1284 and later do not. It is never in `uuidArray`,
-  and it is never unloaded.
+  after that. The host decides whether `dyld_sim` is listed: dyld-1241 and
+  earlier put it in `infoArray`, under its full path, and in `uuidArray`;
+  dyld-1284 and later put it in neither. It is never unloaded.
 
 ## What the cache defends against, and how
 
@@ -70,10 +70,11 @@ comments at the list read and in the notifier repeat them.
   `dyld_sim` frames. While that image was unknown, each one scanned every loaded
   image with the thread suspended, and the profiler froze apps for tens of
   seconds ([#1128](https://github.com/kstenerud/KSCrash/issues/1128)). Init finds
-  `dyld_sim` once by walking the memory regions, because every dyld call that
-  could name it takes dyld's locks. The miss path checks it before the list, not
-  after it like the host's dyld: the sampled thread can be suspended while its
-  notifier holds the cache, and then every frame of the sample is a miss.
+  `dyld_sim` once by walking the memory regions, because the public dyld calls
+  that could name it take dyld's locks. It keeps the finished entry outside the
+  cache, and the miss path checks that before the list, not after it like the
+  host's dyld: the sampled thread can be suspended while its notifier holds the
+  cache, and then every frame of the sample is a miss.
 - **A pointer into an image surviving in an entry.** The entry owns its 16 UUID
   bytes. `ksbic_copyUUIDForHeader` copies out, because entries also move when
   the sorted array shifts.
