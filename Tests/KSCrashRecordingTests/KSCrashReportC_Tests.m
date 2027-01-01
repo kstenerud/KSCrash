@@ -680,8 +680,9 @@ static void removeMonitorIfSet(const KSCrashMonitorAPI *api)
     static struct dyld_all_image_infos infos;
     infos = *(struct dyld_all_image_infos *)dyldInfo.all_image_info_addr;
 
+    extern const struct mach_header __dso_handle;
     struct dyld_image_info images[2] = {
-        { ksbic_getAppHeader(), "/fake/app", 0 },
+        { &__dso_handle, "/fake/app", 0 },
         { ksbic_getSimulatorDyldHeader(), "/fake/RuntimeRoot/usr/lib/dyld_sim", 0 },
     };
     infos.infoArray = images;

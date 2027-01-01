@@ -1563,11 +1563,18 @@ static void countImageListReads(int step)
     uintptr_t pc = addressInCallingDyld();
     g_imageListReads = 0;
     ksbic_testcode_setImageListLoadHook(countImageListReads);
-    const struct mach_header *header = ksbic_findImageForAddress(pc, NULL, NULL);
+    const char *name = NULL;
+    const struct mach_header *header = ksbic_findImageForAddress(pc, NULL, &name);
+    KSBinaryImageUnwindInfo info = { 0 };
+    bool hasUnwindInfo = ksbic_getUnwindInfoForAddress(pc, &info);
     ksbic_testcode_setImageListLoadHook(NULL);
 
     XCTAssertTrue(header != NULL);
     XCTAssertEqual(header, ksbic_getSimulatorDyldHeader());
+    XCTAssertEqual(name, ksbic_getSimulatorDyldPath());
+    XCTAssertTrue(hasUnwindInfo);
+    XCTAssertEqual(info.header, header);
+    XCTAssertTrue(info.hasCompactUnwind);
     return g_imageListReads;
 }
 
@@ -1584,10 +1591,6 @@ static void countImageListReads(int step)
     uint32_t before = ksbic_testcode_cacheCount();
     XCTAssertEqual([self imageListReadsResolvingSimulatorDyld], 0);
     XCTAssertEqual(ksbic_testcode_cacheCount(), before, @"the first lookup after init is a hit");
-
-    KSBinaryImageUnwindInfo info = { 0 };
-    XCTAssertTrue(ksbic_getUnwindInfoForAddress(addressInCallingDyld(), &info));
-    XCTAssertTrue(info.hasCompactUnwind);
 }
 
 - (void)testSimulatorDyldResolvesAfterFlushWithoutReadingTheImageList
@@ -1607,39 +1610,74 @@ static void countImageListReads(int step)
     }
 }
 
-// Older macOS hosts list the simulator's dyld, under its full path. With an older runtime it even comes
-// before the app, which puts it where init expects the main executable.
+// Runs init as if dyld's list held only these images.
+- (void)initCacheWithImages:(const struct dyld_image_info *)images count:(uint32_t)count
+{
+    g_fakeAllImageInfos = *realAllImageInfos();
+    g_fakeAllImageInfos.infoArray = images;
+    g_fakeAllImageInfos.infoArrayCount = count;
+    ksbic_testcode_setAllImageInfos(&g_fakeAllImageInfos);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    ksbic_init();
+#pragma clang diagnostic pop
+}
+
+- (void)restoreCacheAfterFakeImages
+{
+    extern void ksbic_resetCache(void);
+    ksbic_resetCache();
+    ksbic_testcode_setAllImageInfos(NULL);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    ksbic_init();
+#pragma clang diagnostic pop
+}
+
+// Older macOS hosts list the simulator's dyld, under its full path. It comes after the app, or with an
+// older runtime before it, which puts it where init expects the main executable.
 - (void)testSimulatorDyldIsCachedOnceUnderThePathDyldListsItBy
 {
     extern void ksbic_resetCache(void);
+    extern const struct mach_header __dso_handle;
     const char *const path = "/fake/RuntimeRoot/usr/lib/dyld_sim";
-    struct dyld_image_info images[2] = {
-        { ksbic_getSimulatorDyldHeader(), path, 0 },
-        { ksbic_getAppHeader(), "/fake/app", 0 },
-    };
-    ksbic_resetCache();
-    g_fakeAllImageInfos = *realAllImageInfos();
-    g_fakeAllImageInfos.infoArray = images;
-    g_fakeAllImageInfos.infoArrayCount = 2;
-    ksbic_testcode_setAllImageInfos(&g_fakeAllImageInfos);
+    const struct dyld_image_info simulatorDyld = { ksbic_getSimulatorDyldHeader(), path, 0 };
+    const struct dyld_image_info other = { &__dso_handle, "/fake/app", 0 };
+    const struct dyld_image_info orders[2][2] = { { simulatorDyld, other }, { other, simulatorDyld } };
     @try {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        ksbic_init();
-#pragma clang diagnostic pop
-        XCTAssertEqual(ksbic_testcode_cacheCount(), 2u, @"the simulator's dyld and the host's, once each");
+        for (int i = 0; i < 2; i++) {
+            ksbic_resetCache();
+            [self initCacheWithImages:orders[i] count:2];
+            XCTAssertEqual(ksbic_testcode_cacheCount(), i == 0 ? 2u : 3u,
+                           @"the first image and both dylds, once each (order %d)", i);
 
-        const char *name = NULL;
-        XCTAssertEqual(ksbic_findImageForAddress(addressInCallingDyld(), NULL, &name), images[0].imageLoadAddress);
-        XCTAssertEqual(name, path);
-        XCTAssertEqual(ksbic_getSimulatorDyldPath(), path);
+            const char *name = NULL;
+            XCTAssertEqual(ksbic_findImageForAddress(addressInCallingDyld(), NULL, &name),
+                           simulatorDyld.imageLoadAddress);
+            XCTAssertEqual(name, path);
+            XCTAssertEqual(ksbic_getSimulatorDyldPath(), path);
+        }
     } @finally {
+        [self restoreCacheAfterFakeImages];
+    }
+}
+
+// Lookups read the entry without a lock, so a second init must leave it alone.
+- (void)testSimulatorDyldEntryIsNotRewrittenByASecondInit
+{
+    extern void ksbic_resetCache(void);
+    const char *const path = "/fake/first/dyld_sim";
+    const struct dyld_image_info first = { ksbic_getSimulatorDyldHeader(), path, 0 };
+    const struct dyld_image_info second = { first.imageLoadAddress, "/fake/second/dyld_sim", 0 };
+    @try {
         ksbic_resetCache();
-        ksbic_testcode_setAllImageInfos(NULL);
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        ksbic_init();
-#pragma clang diagnostic pop
+        [self initCacheWithImages:&first count:1];
+        [self initCacheWithImages:&second count:1];
+        XCTAssertEqual(ksbic_getSimulatorDyldHeader(), first.imageLoadAddress);
+        XCTAssertEqual(ksbic_getSimulatorDyldPath(), path);
+        XCTAssertEqual(ksbic_testcode_cacheCount(), 2u, @"the simulator's dyld and the host's, once each");
+    } @finally {
+        [self restoreCacheAfterFakeImages];
     }
 }
 
@@ -1660,6 +1698,7 @@ static void countImageListReads(int step)
 - (void)testThereIsNoSimulatorDyldOutsideTheSimulator
 {
     XCTAssertTrue(ksbic_getSimulatorDyldHeader() == NULL);
+    XCTAssertTrue(ksbic_getSimulatorDyldPath() == NULL);
 }
 
 #endif

@@ -216,8 +216,8 @@ const struct mach_header *_Nullable ksbic_getSimulatorDyldHeader(void);
  *
  * This function is async-signal-safe.
  *
- * @return The full path when dyld's image list has it, otherwise the path relative to the simulator
- *         runtime's root. NULL whenever ksbic_getSimulatorDyldHeader() returns NULL.
+ * @return The full path when dyld's image list had it at initialization, otherwise the path relative to
+ *         the simulator runtime's root. NULL whenever ksbic_getSimulatorDyldHeader() returns NULL.
  */
 const char *_Nullable ksbic_getSimulatorDyldPath(void);
 

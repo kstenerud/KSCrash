@@ -815,14 +815,13 @@ static void ksbic_dyld_image_notifier(enum dyld_image_mode mode, uint32_t infoCo
 }
 
 #if TARGET_OS_SIMULATOR
-// What g_simulatorDyld points to. Init fills it before it publishes the pointer, and nothing writes to
-// it after that.
+// What g_simulatorDyld points to. The first init fills it before it publishes the pointer. Lookups read
+// it without a lock, so nothing may write to it after that: a later init keeps it as it is.
 static KSBinaryImageRange g_simulatorDyldStorage;
 
-// Finds dyld_sim by walking the process's memory regions. It is mapped by the host's dyld, and only
-// dyld-1241 and earlier put it in infoArray and uuidArray; dyld-1284 and later put it in neither.
-// Asking dyld for it would take dyld's locks, which is not allowed here
-// (.github/instructions/dyld.instructions.md).
+// Finds dyld_sim by walking the process's memory regions. It is mapped by the host's dyld, which puts it
+// in infoArray in dyld-1241 and earlier, and not in dyld-1284 and later. Asking dyld for it would take
+// dyld's locks, which is not allowed here (.github/instructions/dyld.instructions.md).
 //
 // Runs at init only. It makes one kernel call per region, and dyld_sim is among the first few dozen.
 static const struct mach_header *findSimulatorDyld(const struct mach_header *hostDyld)
@@ -857,9 +856,11 @@ static const struct mach_header *findSimulatorDyld(const struct mach_header *hos
     }
 }
 
-static void cacheSimulatorDyld(const struct mach_header *hostDyld)
+static void prepareSimulatorDyld(const struct mach_header *hostDyld)
 {
-    atomic_store(&g_simulatorDyld, NULL);
+    if (atomic_load(&g_simulatorDyld) != NULL) {
+        return;
+    }
     const struct mach_header *header = findSimulatorDyld(hostDyld);
     if (header == NULL) {
         return;
@@ -876,13 +877,8 @@ static void cacheSimulatorDyld(const struct mach_header *hostDyld)
         }
     }
 
-    if (!populateCacheEntry(header, path != NULL ? path : "/usr/lib/dyld_sim", &g_simulatorDyldStorage)) {
-        return;
-    }
-    atomic_store(&g_simulatorDyld, &g_simulatorDyldStorage);
-    // With an older host and runtime it is the first image in the list, and init has cached that one.
-    if (findByHeader(&g_cache_storage, header) < 0) {
-        insertSortedCacheEntry(&g_cache_storage, &g_simulatorDyldStorage);
+    if (populateCacheEntry(header, path != NULL ? path : "/usr/lib/dyld_sim", &g_simulatorDyldStorage)) {
+        atomic_store(&g_simulatorDyld, &g_simulatorDyldStorage);
     }
 }
 #endif
@@ -909,7 +905,8 @@ void ksbic_init(void)
     g_cache_storage.count = 0;
     atomic_store(&g_flushPending, false);
 
-    // Cache the main executable, always the first image, almost certainly in every backtrace
+    // Cache the first image: the main executable, almost certainly in every backtrace. In a simulator with
+    // an older host and runtime it is dyld_sim.
     uint32_t imageCount = 0;
     const ks_dyld_image_info *images = ksbic_getImages(&imageCount);
     if (images != NULL && imageCount > 0 && images[0].imageLoadAddress != NULL) {
@@ -928,7 +925,11 @@ void ksbic_init(void)
     }
 
 #if TARGET_OS_SIMULATOR
-    cacheSimulatorDyld(allInfo->dyldImageLoadAddress);
+    prepareSimulatorDyld(allInfo->dyldImageLoadAddress);
+    const KSBinaryImageRange *simulatorDyld = atomic_load(&g_simulatorDyld);
+    if (simulatorDyld != NULL && findByHeader(&g_cache_storage, simulatorDyld->header) < 0) {
+        insertSortedCacheEntry(&g_cache_storage, simulatorDyld);
+    }
 #endif
 
     atomic_store(&g_cache_ptr, &g_cache_storage);
@@ -1111,6 +1112,8 @@ void ksbic_resetCache(void)
     }
     g_original_notifier = NULL;
     atomic_store_explicit(&g_all_image_infos, NULL, memory_order_relaxed);
+    // Lets the next init write the entry again, so nothing may be looking up images during a reset.
+    atomic_store(&g_simulatorDyld, NULL);
 
     // Acquire exclusive access to the cache before resetting
     KSBinaryImageRangeCache *cache = acquireCache();

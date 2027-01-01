@@ -40,9 +40,11 @@ comments at the list read and in the notifier repeat them.
   image. On macOS, plugin hosts (Audio Unit v2, JNI, native C plugins) do.
 - A simulator process has two dylds. The host's starts it and is
   `dyldImageLoadAddress`; the simulator's own, `dyld_sim`, runs every `dlopen`
-  after that. The host decides whether `dyld_sim` is listed: dyld-1241 and
-  earlier put it in `infoArray`, under its full path, and in `uuidArray`;
-  dyld-1284 and later put it in neither. It is never unloaded.
+  after that. The host decides whether `dyld_sim` is in `infoArray`: dyld-1241
+  and earlier put it there, under its full path; dyld-1284 and later do not. It
+  is never unloaded. On those older hosts it comes before the main executable
+  when the runtime is iOS 16.0 or older
+  ([#1134](https://github.com/kstenerud/KSCrash/issues/1134)).
 
 ## What the cache defends against, and how
 
@@ -99,6 +101,11 @@ does not occur on the platforms that matter or its cost lands on every hit.
   one parse. It is a speed change to a path that already works, and no
   existing benchmark measures a miss (they all measure hits), so it waits for
   a cold-miss benchmark on device before it gets its own change.
+
+- Remembering addresses that no image contains. With `dyld_sim` known, what is
+  left is JIT code and garbage return addresses, and a garbage address ends the
+  walk after a scan or two. The table would be one more thing to keep in step
+  with dyld inside a crash handler.
 
 ## Still open, on purpose
 
