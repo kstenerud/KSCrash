@@ -1379,6 +1379,33 @@ static void writeBinaryImage(const KSCrashReportWriter *const writer, const KSBi
     writer->endContainer(writer);
 }
 
+/** Write a dyld that the image list may leave out.
+ *
+ * @param writer The writer.
+ *
+ * @param header The dyld to write. NULL writes nothing.
+ *
+ * @param path Its file path.
+ *
+ * @param referencedImages In compact mode, the images that a backtrace frame is in. It is written
+ *                         only if it is one of them. NULL writes it regardless.
+ */
+static void writeUnlistedDyld(const KSCrashReportWriter *const writer, const struct mach_header *header,
+                              const char *path, const KSReferencedImageSet *referencedImages)
+{
+    if (header == NULL) {
+        return;
+    }
+    if (referencedImages != NULL && !referencedImages->overflowed &&
+        !referencedImageSet_contains(referencedImages, (uintptr_t)header)) {
+        return;
+    }
+    KSBinaryImage image = { 0 };
+    if (ksdl_binaryImageForHeader(header, path, &image)) {
+        writeBinaryImage(writer, &image);
+    }
+}
+
 /** Write information about all images to the report.
  *
  * @param writer The writer.
@@ -1407,7 +1434,9 @@ static void writeBinaryImages(const KSCrashReportWriter *const writer, const cha
     const ks_dyld_image_info *images = ksbic_getImages(&count);
 
     const struct mach_header *dyldHeader = ksbic_getDyldHeader();
+    const struct mach_header *simulatorDyldHeader = ksbic_getSimulatorDyldHeader();
     bool dyldAlreadyWritten = false;
+    bool simulatorDyldAlreadyWritten = false;
 
     writer->beginArray(writer, key);
     {
@@ -1427,6 +1456,9 @@ static void writeBinaryImages(const KSCrashReportWriter *const writer, const cha
             if (isDyld) {
                 dyldAlreadyWritten = true;
             }
+            if (info.imageLoadAddress == simulatorDyldHeader) {
+                simulatorDyldAlreadyWritten = true;
+            }
             const char *imagePath = isDyld && info.imageFilePath == NULL ? ksbic_getDyldPath() : info.imageFilePath;
             KSBinaryImage image = { 0 };
             if (!ksdl_binaryImageForHeader(info.imageLoadAddress, imagePath, &image)) {
@@ -1435,16 +1467,13 @@ static void writeBinaryImages(const KSCrashReportWriter *const writer, const cha
             writeBinaryImage(writer, &image);
         }
 
-        // dyld is not in the infoArray today, but guard against future OS
-        // versions that might include it. In compact mode, only include dyld
-        // if a frame actually references it.
-        bool dyldReferenced = referencedImages == NULL || referencedImages->overflowed ||
-                              referencedImageSet_contains(referencedImages, (uintptr_t)dyldHeader);
-        if (dyldHeader != NULL && !dyldAlreadyWritten && dyldReferenced) {
-            KSBinaryImage dyldImage = { 0 };
-            if (ksdl_binaryImageForHeader(dyldHeader, ksbic_getDyldPath(), &dyldImage)) {
-                writeBinaryImage(writer, &dyldImage);
-            }
+        // dyld is not in the infoArray today, but guard against future OS versions that might
+        // include it. Whether the simulator's dyld is in it depends on the host's macOS.
+        if (!dyldAlreadyWritten) {
+            writeUnlistedDyld(writer, dyldHeader, ksbic_getDyldPath(), referencedImages);
+        }
+        if (!simulatorDyldAlreadyWritten) {
+            writeUnlistedDyld(writer, simulatorDyldHeader, ksbic_getSimulatorDyldPath(), referencedImages);
         }
     }
     writer->endContainer(writer);

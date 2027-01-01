@@ -197,6 +197,28 @@ const struct mach_header *_Nullable ksbic_getDyldHeader(void);
 const char *_Nonnull ksbic_getDyldPath(void);
 
 /**
+ * Get the mach_header of the simulator's dyld.
+ *
+ * A simulator process has two dyld images. The one ksbic_getDyldHeader() returns belongs to the
+ * host macOS and starts the process; the simulator's own (dyld_sim) runs everything after that,
+ * dlopen included. Depending on the host's version it may or may not also be in the list returned
+ * by ksbic_getImages().
+ *
+ * This function is async-signal-safe.
+ *
+ * @return The mach_header of the simulator's dyld, or NULL outside the simulator, before the cache
+ *         is initialized, or if it was not found.
+ */
+const struct mach_header *_Nullable ksbic_getSimulatorDyldHeader(void);
+
+/**
+ * Get the file path of the simulator's dyld, relative to the simulator runtime's root.
+ *
+ * @return The file path of the simulator's dyld.
+ */
+const char *_Nonnull ksbic_getSimulatorDyldPath(void);
+
+/**
  * Copy the LC_UUID of a binary image.
  *
  * This function is async-signal-safe.

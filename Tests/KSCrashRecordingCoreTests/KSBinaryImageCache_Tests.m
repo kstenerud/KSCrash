@@ -24,6 +24,7 @@
 // THE SOFTWARE.
 //
 
+#import <TargetConditionals.h>
 #import <XCTest/XCTest.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -1508,5 +1509,123 @@ static const struct uuid_command *syntheticUUIDCommand(void *page)
         vm_deallocate(mach_task_self(), (vm_address_t)page, PAGE_SIZE);
     }
 }
+
+#pragma mark - The simulator's dyld
+
+// An address inside whichever dyld runs this process's API calls: dyld calls an add-image function
+// straight from its own code, so the function's return address is in it. Registering calls the
+// function for the images already loaded, with no dlopen needed.
+static uintptr_t g_dyldCallerPC = 0;
+static void recordDyldCaller(__unused const struct mach_header *mh, __unused intptr_t slide)
+{
+    if (g_dyldCallerPC == 0) {
+        g_dyldCallerPC = (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0));
+    }
+}
+
+static uintptr_t addressInCallingDyld(void)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        _dyld_register_func_for_add_image(recordDyldCaller);
+    });
+    return g_dyldCallerPC;
+}
+
+- (void)testAddressInTheDyldThatRunsDlopenResolves
+{
+    uintptr_t pc = addressInCallingDyld();
+    XCTAssertNotEqual(pc, 0u);
+
+    const char *name = NULL;
+    const struct mach_header *header = ksbic_findImageForAddress(pc, NULL, &name);
+    XCTAssertTrue(header != NULL, @"every dlopen frame inside dyld needs an image");
+    if (header != NULL) {
+        XCTAssertEqual(header->filetype, (uint32_t)MH_DYLINKER);
+        XCTAssertTrue(name != NULL && strstr(name, "dyld") != NULL);
+    }
+}
+
+#if TARGET_OS_SIMULATOR
+
+static int g_imageListReads = 0;
+static void countImageListReads(int step)
+{
+    if (step == 0) {
+        g_imageListReads++;
+    }
+}
+
+// Resolves an address in the simulator's dyld and returns how many times that read dyld's list. A
+// list read is a scan of every image, and a sampler pays it per frame with a thread suspended.
+- (int)imageListReadsResolvingSimulatorDyld
+{
+    uintptr_t pc = addressInCallingDyld();
+    g_imageListReads = 0;
+    ksbic_testcode_setImageListLoadHook(countImageListReads);
+    const struct mach_header *header = ksbic_findImageForAddress(pc, NULL, NULL);
+    ksbic_testcode_setImageListLoadHook(NULL);
+
+    XCTAssertTrue(header != NULL);
+    XCTAssertEqual(header, ksbic_getSimulatorDyldHeader());
+    return g_imageListReads;
+}
+
+- (void)testSimulatorDyldIsNotTheHostDyld
+{
+    const struct mach_header *simulatorDyld = ksbic_getSimulatorDyldHeader();
+    XCTAssertTrue(simulatorDyld != NULL);
+    XCTAssertNotEqual(simulatorDyld, ksbic_getDyldHeader());
+    XCTAssertEqual(strcmp(ksbic_getSimulatorDyldPath(), "/usr/lib/dyld_sim"), 0);
+}
+
+- (void)testSimulatorDyldIsCachedAtInit
+{
+    uint32_t before = ksbic_testcode_cacheCount();
+    XCTAssertEqual([self imageListReadsResolvingSimulatorDyld], 0);
+    XCTAssertEqual(ksbic_testcode_cacheCount(), before, @"the first lookup after init is a hit");
+
+    KSBinaryImageUnwindInfo info = { 0 };
+    XCTAssertTrue(ksbic_getUnwindInfoForAddress(addressInCallingDyld(), &info));
+    XCTAssertTrue(info.hasCompactUnwind);
+}
+
+- (void)testSimulatorDyldResolvesAfterFlushWithoutReadingTheImageList
+{
+    void *page = makeSyntheticImage(0x42);
+    XCTAssertTrue(page != NULL);
+    @try {
+        ksbic_testcode_holdCache();
+        struct dyld_image_info info = { page, "/fake/libfake.dylib", 0 };
+        ksbic_testcode_notify(dyld_image_removing, 1, &info);
+        ksbic_testcode_releaseCache();
+
+        XCTAssertEqual([self imageListReadsResolvingSimulatorDyld], 0);
+        XCTAssertEqual(ksbic_testcode_cacheCount(), 1u, @"the miss puts it back");
+    } @finally {
+        releaseSyntheticImage(page);
+    }
+}
+
+// The sampled thread can be suspended while it holds the cache, in the notifier during a dlopen.
+// Every lookup of that sample is then uncached.
+- (void)testSimulatorDyldResolvesWithoutReadingTheImageListWhileTheCacheIsHeld
+{
+    ksbic_testcode_holdCache();
+    @try {
+        XCTAssertEqual([self imageListReadsResolvingSimulatorDyld], 0);
+    } @finally {
+        ksbic_testcode_releaseCache();
+    }
+}
+
+#else
+
+- (void)testThereIsNoSimulatorDyldOutsideTheSimulator
+{
+    XCTAssertTrue(ksbic_getSimulatorDyldHeader() == NULL);
+}
+
+#endif
 
 @end

@@ -102,6 +102,8 @@
 #define ksbic_getImageDetailsForAddress KSCRASH_NS(ksbic_getImageDetailsForAddress)
 #define ksbic_getImageSlide KSCRASH_NS(ksbic_getImageSlide)
 #define ksbic_getImages KSCRASH_NS(ksbic_getImages)
+#define ksbic_getSimulatorDyldHeader KSCRASH_NS(ksbic_getSimulatorDyldHeader)
+#define ksbic_getSimulatorDyldPath KSCRASH_NS(ksbic_getSimulatorDyldPath)
 #define ksbic_getUnwindInfoForAddress KSCRASH_NS(ksbic_getUnwindInfoForAddress)
 #define ksbic_getUnwindInfoForAddressInSet KSCRASH_NS(ksbic_getUnwindInfoForAddressInSet)
 #define ksbic_getUnwindInfoForHeader KSCRASH_NS(ksbic_getUnwindInfoForHeader)
