@@ -26,6 +26,7 @@
 
 #include "KSBinaryImageCache.h"
 
+#include <TargetConditionals.h>
 #include <dlfcn.h>
 #include <mach-o/dyld_images.h>
 #include <mach-o/getsect.h>
@@ -39,6 +40,7 @@
 #include <string.h>
 
 #include "KSLogger.h"
+#include "KSMach-O.h"
 #include "KSMemory.h"
 #include "KSPlatformSpecificDefines.h"
 
@@ -588,10 +590,25 @@ static bool populateCacheEntry(const struct mach_header *header, const char *nam
     return populateUnwindSections(header, name, entry);
 }
 
+// The simulator's own dyld, NULL anywhere else. Kept apart from the cache, whose entries a flush drops
+// and a holder locks away, and complete, so that a miss can answer from it without parsing the image.
+static _Atomic(const KSBinaryImageRange *) g_simulatorDyld = NULL;
+
 // Linear scan through dyld images to find one containing the address.
 // If outEntry is provided, populates it with full image info for caching.
 static const struct mach_header *linearScanForAddress(uintptr_t address, KSBinaryImageRange *outEntry)
 {
+    // The simulator's dyld goes before the list, not after it like the host's. A thread sampled inside
+    // a dlopen has dozens of frames in it, and can be suspended while its notifier holds the cache,
+    // which sends every one of them here. After the list, each would cost a scan of every image.
+    const KSBinaryImageRange *simulatorDyld = atomic_load(&g_simulatorDyld);
+    if (simulatorDyld != NULL && addressInCachedSegments(simulatorDyld, address)) {
+        if (outEntry) {
+            *outEntry = *simulatorDyld;
+        }
+        return simulatorDyld->header;
+    }
+
     uint32_t count = 0;
     const ks_dyld_image_info *images = ksbic_getImages(&count);
 
@@ -797,6 +814,75 @@ static void ksbic_dyld_image_notifier(enum dyld_image_mode mode, uint32_t infoCo
     }
 }
 
+#if TARGET_OS_SIMULATOR
+// What g_simulatorDyld points to. The first init fills it before it publishes the pointer. Lookups read
+// it without a lock, so nothing may write to it after that: a later init keeps it as it is.
+static KSBinaryImageRange g_simulatorDyldStorage;
+
+// Finds dyld_sim by walking the process's memory regions. It is mapped by the host's dyld, which puts it
+// in infoArray in dyld-1241 and earlier, and not in dyld-1284 and later. Asking dyld for it would take
+// dyld's locks, which is not allowed here (.github/instructions/dyld.instructions.md).
+//
+// Runs at init only. It makes one kernel call per region, and dyld_sim is among the first few dozen.
+static const struct mach_header *findSimulatorDyld(const struct mach_header *hostDyld)
+{
+    vm_address_t address = 0;
+    while (true) {
+        vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+        if (vm_region_64(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count,
+                         &object) != KERN_SUCCESS) {
+            return NULL;
+        }
+
+        const vm_prot_t readExecute = VM_PROT_READ | VM_PROT_EXECUTE;
+        const mach_header_t *candidate = (const mach_header_t *)address;
+        mach_header_t header;
+        // Any region can come up here, so the header is copied out rather than read in place. Once it
+        // says MH_DYLINKER the region is a mapped image and its load commands can be read directly.
+        if ((info.protection & readExecute) == readExecute && (const struct mach_header *)candidate != hostDyld &&
+            ksmem_copySafely(candidate, &header, sizeof(header)) && header.magic == MH_MAGIC_64 &&
+            header.filetype == MH_DYLINKER && sizeof(header) + header.sizeofcmds <= size) {
+            const struct build_version_command *build =
+                (const struct build_version_command *)ksmacho_getCommandByTypeFromHeader(candidate, LC_BUILD_VERSION);
+            // The host's dyld is built for macOS, so a second mapping of it is not mistaken for this one.
+            if (build != NULL && build->platform != PLATFORM_MACOS) {
+                return (const struct mach_header *)candidate;
+            }
+        }
+        address += size;
+    }
+}
+
+static void prepareSimulatorDyld(const struct mach_header *hostDyld)
+{
+    if (atomic_load(&g_simulatorDyld) != NULL) {
+        return;
+    }
+    const struct mach_header *header = findSimulatorDyld(hostDyld);
+    if (header == NULL) {
+        return;
+    }
+
+    // A host that lists it gives its full path. The image itself does not help: its LC_ID_DYLINKER
+    // says /usr/lib/dyld, the same as the host's.
+    const char *path = NULL;
+    uint32_t count = 0;
+    const ks_dyld_image_info *images = ksbic_getImages(&count);
+    for (uint32_t i = 0; images != NULL && i < count && path == NULL; i++) {
+        if (images[i].imageLoadAddress == header) {
+            path = images[i].imageFilePath;
+        }
+    }
+
+    if (populateCacheEntry(header, path != NULL ? path : "/usr/lib/dyld_sim", &g_simulatorDyldStorage)) {
+        atomic_store(&g_simulatorDyld, &g_simulatorDyldStorage);
+    }
+}
+#endif
+
 void ksbic_init(void)
 {
     KSLOG_DEBUG("Initializing binary image cache");
@@ -819,7 +905,8 @@ void ksbic_init(void)
     g_cache_storage.count = 0;
     atomic_store(&g_flushPending, false);
 
-    // Cache the main executable, always the first image, almost certainly in every backtrace
+    // Cache the first image: the main executable, almost certainly in every backtrace. In a simulator with
+    // an older host and runtime it is dyld_sim.
     uint32_t imageCount = 0;
     const ks_dyld_image_info *images = ksbic_getImages(&imageCount);
     if (images != NULL && imageCount > 0 && images[0].imageLoadAddress != NULL) {
@@ -836,6 +923,14 @@ void ksbic_init(void)
             insertSortedCacheEntry(&g_cache_storage, &dyldEntry);
         }
     }
+
+#if TARGET_OS_SIMULATOR
+    prepareSimulatorDyld(allInfo->dyldImageLoadAddress);
+    const KSBinaryImageRange *simulatorDyld = atomic_load(&g_simulatorDyld);
+    if (simulatorDyld != NULL && findByHeader(&g_cache_storage, simulatorDyld->header) < 0) {
+        insertSortedCacheEntry(&g_cache_storage, simulatorDyld);
+    }
+#endif
 
     atomic_store(&g_cache_ptr, &g_cache_storage);
 
@@ -924,6 +1019,18 @@ const char *ksbic_getDyldPath(void)
     return "/usr/lib/dyld";
 }
 
+const struct mach_header *ksbic_getSimulatorDyldHeader(void)
+{
+    const KSBinaryImageRange *simulatorDyld = atomic_load(&g_simulatorDyld);
+    return simulatorDyld != NULL ? simulatorDyld->header : NULL;
+}
+
+const char *ksbic_getSimulatorDyldPath(void)
+{
+    const KSBinaryImageRange *simulatorDyld = atomic_load(&g_simulatorDyld);
+    return simulatorDyld != NULL ? simulatorDyld->name : NULL;
+}
+
 // For testing purposes only. Used with extern in test files.
 // Test seam: lower (or restore) the cache's effective capacity so the cache-full branch becomes
 // reachable. Pass 0 to restore the compile-time capacity.
@@ -1005,6 +1112,8 @@ void ksbic_resetCache(void)
     }
     g_original_notifier = NULL;
     atomic_store_explicit(&g_all_image_infos, NULL, memory_order_relaxed);
+    // Lets the next init write the entry again, so nothing may be looking up images during a reset.
+    atomic_store(&g_simulatorDyld, NULL);
 
     // Acquire exclusive access to the cache before resetting
     KSBinaryImageRangeCache *cache = acquireCache();
